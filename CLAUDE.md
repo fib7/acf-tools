@@ -31,13 +31,13 @@ keep the marketplace in sync. Outside contributors start at `CONTRIBUTING.md`.
 |--------|------|---------|-------|
 | **acf-challenger-mode** | Cognitive | Logic validation enforcer | 6 |
 | **acf-arazor-mode** | Cognitive | Production verification enforcer | 7 |
-| **acf-nitro** | Cognitive | Parallel execution enforcer | 6 |
+| **acf-nitro** | Cognitive | Parallel execution enforcer | 7 |
 | **acf-mission-control** | Functional | Two-line status line HUD (1M-aware fuel gauge, self-priced cost, rate limits, cache warmth); themeable glyphs (sleek/emoji/nerd/text); self-upgrading | 7 |
 | **acf-librarian** | Functional | Convention enforcement; self-refreshing templates; report-only on cycle records | 14 |
-| **acf-whip** | Functional | The ACF cycle via `/whip`: plan records in docs/cycles/ with content-bound approval, /task --plan, per-deliverable coverage, /retro lessons, pluggable spec tools, and `/whip --auto`, which runs the loop until a judge agent finds the goal met. Underneath, the backlog engine: workflow-native and concurrency-safe, a child workflow authored per task, LP-CAS integration, pluggable task stores (files/beads/multica/linear), focus-driven bare /go, store-side snapshot narrowing with a verified relay, per-task integrity quarantine, tiered model routing, an offline contract suite for every backend | 191 |
+| **acf-whip** | Functional | The ACF cycle via `/whip`: plan records in docs/cycles/ with content-bound approval, /task --plan, per-deliverable coverage, /retro lessons, pluggable spec tools, and `/whip --auto`, which runs the loop until a judge agent finds the goal met. Underneath, the backlog engine: workflow-native and concurrency-safe, a shipped child harness per task run by the generic `whippet` worker with on-demand role skills, LP-CAS integration, pluggable task stores (files/beads/multica/linear), focus-driven bare /go, store-side snapshot narrowing with a verified relay, per-task integrity quarantine, tiered model routing, an offline contract suite for every backend | 195 |
 | **acf-advisor** | Functional | Consult another LLM (thinking-on) via OpenAI-compatible endpoint | 17 |
 
-**Total**: 248 plugin files + 19 project/docs files = 267 tracked files.
+**Total**: 253 plugin files + 19 project/docs files = 272 tracked files.
 
 **acf-mission-control** has priced sessions itself since **1.3.0**. Claude Code only knows rates for
 the models it ships, so a model behind a gateway (`nebius/zai-org/GLM-5.2`, `zai-org/GLM-5.2`)
@@ -64,11 +64,11 @@ often most of the spend: one measured session read `≈$6.03` and actually cost 
   dropped those records' tokens.
 
 **acf-whip** runs a backlog as deterministic dynamic workflows. `/task` breaks a scope into atomic
-tasks with dependencies. `/go` runs them to completion: it dispatches specialists in parallel, each
-in its own git worktree (one per slug), reviews their work, integrates accepted branches into trunk
-in topological order, and loops until every task is accepted or blocked. Within a run, the
-git-worktree branch registry keeps parallel tasks apart: it is the parallelism lock, with one
-specialist per worktree slug. `/whip-doctor` checks the backlog's invariants and repairs the
+tasks with dependencies. `/go` runs them to completion: it dispatches workers in parallel, each in
+its own git worktree (one per slug), reviews their work, integrates accepted branches into trunk in
+topological order, and loops until every task is accepted or blocked. Within a run, the git-worktree
+branch registry keeps parallel tasks apart: it is the parallelism lock, with one worker per worktree
+slug. `/whip-doctor` checks the backlog's invariants and repairs the
 violations it can, and `/go` runs that repair at every bootstrap. Because the loop lives in a
 workflow script, Claude's context stays flat across long runs. Worktree branches are code-only by
 construction.
@@ -91,32 +91,31 @@ Since **3.1.0** the task store is pluggable, behind an executable adapter contra
 backend drops into `.acfwhip/adapters/` without a fork. The LP-CAS ledger stays git-native on every
 backend.
 
-**3.2.0 replaces the one-agent-per-task leaf.** Before 3.2.0, every dispatched unit went to exactly
+**3.2.0 replaced the one-agent-per-task leaf.** Before 3.2.0, every dispatched unit went to exactly
 one `agent()` call, whether it was a one-line config bump or a cross-cutting refactor, with no
-variation in depth or fan-out. Now each unit runs as its own nested workflow. A
-**workflow-architect** agent writes that workflow's harness for the specific task by filling four
-marked regions of a locked, byte-diffed skeleton (`skills/lib/child-skeleton.js.tmpl`). A 20-check
-validator rejects a defective harness *before* any child agent spawns, which turns most classes of
-generated-code throw into error strings the architect repairs. Free-form generated scripts were
-designed and rejected. Their core defect inverted the durability requirement: every resumed harness
-would return `'none'` forever.
+variation in depth or fan-out. Since then each unit runs as its own nested workflow, built from the
+locked skeleton `skills/lib/child-skeleton.js.tmpl`. From 3.2.0 to 3.6.x a **workflow-architect**
+agent wrote each unit's harness into four marked regions of that skeleton and a 20-check validator
+checked it; **3.7.0 removed both** (see below). Free-form generated scripts were designed and
+rejected. Their core defect inverted the durability requirement: every resumed harness would return
+`'none'` forever.
 
-When a harness does throw, a scout reconciles its stage ledger against git. It trusts a
-commit-bearing entry only when an `ACFW-Stage:` trailer confirms it, and it resolves every
-disagreement toward an *informed re-run*, never a skip. The amended run then replays completed
-stages with zero agents. A repair round is granted only when the previous one measurably moved
-something.
+A scout reconciles each unit's stage ledger against git. It trusts a commit-bearing entry only when
+an `ACFW-Stage:` trailer confirms it, and it resolves every disagreement toward an *informed
+re-run*, never a skip. A re-dispatched unit then replays its completed stages with zero agents.
 
 The default harness is deliberately shallow: checkout → implement → bounded gate loop → adversarial
 diff review → verify. It holds the only three mechanisms a script structurally buys over one strong
 agent: a schema-*observed* advance condition, a fresh-context reviewer of the diff, and a durable
 ledger. One agent at a time may write a worktree, and exactly one `clean-checkout` runs per attempt.
 `clean-checkout.sh` is not reentrant, and without that rule its silent `stash push -u` would sweep a
-sibling stage's work into the shared `refs/stash`. Implementation and conflict resolution escalate
-by default. The multi-lens review panel ships off (`args.escalateReview`) and is the only
-subtractive seam. The runtime caps total agents per run, so `/go` degrades
+sibling stage's work into the shared `refs/stash`. Implementation and conflict resolution run in a
+child harness by default. The multi-lens review panel ships off (`args.escalateReview`) and is the
+only subtractive seam. The runtime caps total agents per run, so `/go` degrades
 FULL → LEAN → DIRECT → CLOSE, back to verbatim 3.1.0 dispatch. Escalation is therefore not
-guaranteed, and the report names the level you got. `args.escalate: false` turns it off.
+guaranteed. The report does not name the level: `escalation.fellBack` counts units that dropped to
+single-agent dispatch, and `agentsUsed`/`agentCap` shows how close the run came to the cap.
+`args.escalate: false` turns it off.
 
 3.2.0 also moves the **multica** adapter's audit trail out of issue comments and into the task
 document's `## Transition Log` table (shared `append_log_row`, same row shape as `files`). On that
@@ -175,7 +174,8 @@ not run reports `FATAL|doctor-unavailable` instead of staying silent.
 3.3.0 also stops shipping documents the plugin can never correct. An installed copy nobody edited
 refreshes itself; it is recognised by content digest, since it predates any version stamp. An
 edited copy is reported, not overwritten. And `workflow-architect` finally exists: `/go` had
-selected it since 3.2.0 and three documents described it, but no installer created it.
+selected it since 3.2.0 and three documents described it, but no installer created it. (3.7.0 removed
+it again, with the per-task harness authoring it did.)
 
 **3.3.1 closes two ways to lose work on the default `files` store.** An audit of the 3.3.0 tree found
 both, and neither was a regression from it. First, LP-CAS's `land()` resynced the *whole* root
@@ -249,9 +249,10 @@ bootstrap.
 
 **The cost.** Agents route by tier. Fixed-command shell runners get the cheap tier; in `/task`, the
 registry `ls`, both writers and the doctor had been paying frontier rates to echo command output.
-Specialists and reviewers get the project's declared per-agent `model:`. The architect and the
-conflict resolver get the session model. A team pins the tiers once per repo, in the config file
-acf-whip already reads (`acfw-store info` names it as `configFile`), and both reports carry
+Workers and reviewers get the project's declared per-agent `model:` (3.7.0 reads it from the
+frontmatter only). The conflict resolver gets the session model, or its own declared one. A team pins
+the tiers once per repo, in the config file acf-whip already reads (`acfw-store info` names it as
+`configFile`), and both reports carry
 `models` and `agentsByTier`. Raising the shell tier was the suggested workaround
 for the truncated snapshot. It was the wrong lever, so that tier stays cheap and the payload is
 bounded instead.
@@ -311,6 +312,28 @@ snapshot's `mode` label said `default` under override. And a missing resolved ta
 header now stops as `snapshot-inconsistent`, since the payload arrived intact and the relay remedies
 cannot help.
 
+**3.7.0 folds the subagents that did not earn their cost.** A task's role (the `Assigned Agent`
+field) now names an installed agent or a **role skill** (`.claude/skills/<role>/SKILL.md`, templates
+in `acf-whip/content/skill-patterns/`). An installed agent is still dispatched as before and wins a
+name collision. Any other role runs on **`whippet`**, a generic worker that owns one task end to end:
+it reads the plan's goal, loads the role skill (with a `Read` fallback), loads other skills only as
+the work needs them, writes alone in its worktree, and spawns subagents only for read-only work that
+would flood its context. `/whip-add-skills --migrate` turns specialist agents into role skills of the
+same name, so existing tasks keep resolving; `/whip-add-agents` is a one-release pointer.
+
+The workflow-architect is gone. The bootstrap scaffolds one harness per kind per run and every unit
+runs it with its own args, saving the architect's session-model agent and the validator's on every
+unit; a harness that throws falls back once to single-agent dispatch. Conflict resolution runs one
+resolver on the task's role instead of shell-tier per-file analysts. And with a configured gate
+(`ACFW_GATE_CMD`, baked into every harness) a diff is reviewed once: when that gate passed on a commit
+and the harness's adversarial `quality-reviewer` accepted that same commit, `/go` skips its separate
+review (it still probes the clean-checkout token). Every other case reviews as before. 3.7.0 also stops `/go` from putting an unchecked role
+into `agentType`, drops `TodoWrite` from the whip skills, and fixes a defect its live smoke run found:
+an accepted task whose evidence repeated a metadata label (`- **Worktree**: ...`) was read with the
+wrong slug by the integrator and the scanner, so it never landed while the run reported complete; and
+the resolve harness's probe required a `CHERRY_PICK_HEAD` that a `--no-commit` pick never creates, so
+every harness resolution was redone by the single-agent resolver.
+
 See `acf-whip/CHANGELOG.md` for version history and `acf-whip/content/backlog/workflow.md` for the
 state-machine spec.
 
@@ -337,10 +360,10 @@ acf-tools/
 │   └── marketplace.json             # Plugin registry (7 plugins)
 ├── acf-challenger-mode/             # Logic validation (6 files)
 ├── acf-arazor-mode/                 # Production verification (7 files)
-├── acf-nitro/                       # Parallel enforcement (6 files)
+├── acf-nitro/                       # Parallel enforcement (7 files)
 ├── acf-mission-control/             # Status HUD (7 files)
 ├── acf-librarian/                   # Convention enforcement (14 files)
-├── acf-whip/                        # The ACF cycle + workflow automation (191 files; skills/ + workflows/ + adapters/ + spec-tools/ + tests/)
+├── acf-whip/                        # The ACF cycle + workflow automation (195 files; skills/ + workflows/ + adapters/ + spec-tools/ + tests/)
 └── acf-advisor/                     # Second-opinion LLM client (17 files)
 ```
 
@@ -375,7 +398,7 @@ chore: description                - Maintenance, marketplace updates
 **Examples**:
 ```bash
 feat(acf-whip): add quality gates for Rust stack
-fix(acf-nitro): correct parallel detection in TodoWrite
+fix(acf-nitro): flag independent tool calls split across messages
 docs(acf-librarian): update installation instructions
 docs: improve README.md quick start guide
 chore: update marketplace.json with v1.1.0 versions
@@ -724,6 +747,6 @@ The plugins create documentation in the projects they are installed in:
 ---
 
 **Repository Version**: v1.0
-**Last Updated**: 2026-10-27
+**Last Updated**: 2026-10-29
 **Marketplace Plugins**: 7
-**Total Files**: 267 (tracked)
+**Total Files**: 272 (tracked)

@@ -86,12 +86,13 @@ From a local clone, replace the first line with `/plugin marketplace add ./acf-t
 clone's parent directory. acf-librarian is optional: it adds the naming and commit conventions the
 generated agents follow. Then run `/reload-plugins` (or restart Claude Code). To check that it loaded,
 run a bare `/whip` in the repository you want to work in. The output should end with
-`NEXT /whip-init --with-specialists`.
+`NEXT /whip-init`.
 
 ### 2. Set up your repository
 
 Run that `/whip-init` line. It asks a few setup questions, then creates the task store (`.backlog/`),
-the agents your stack needs, a pre-commit config and a short `CLAUDE.md` section ([What it writes](#what-it-writes-and-what-leaves-your-machine)).
+the `whippet` worker and the other agents acf-whip runs, a pre-commit config and a short `CLAUDE.md`
+section; with `--with-specialists` it also writes a role skill for each part of your stack ([What it writes](#what-it-writes-and-what-leaves-your-machine)).
 It does not commit. Commit the new files before your first `/task`, because `/go` builds in worktrees
 made from your commits. The pre-commit hooks run only after `pre-commit install`.
 
@@ -113,6 +114,9 @@ If you want a plan to approve first, reply `plan`.
 > run with Opus 5.5 as the session model, Claude Code reported $1.79 to decompose this flag and $5.06
 > to build it (17 agents); the three-task cycle in step 4 took $2.75 and $23.37 (69 agents). Each run
 > report lists the models it used and how many agents ran on each; acf-mission-control shows spend live.
+> These figures predate acf-whip 3.7.0, which no longer spends an architect and a validator agent on
+> every task and, when the project configures `ACFW_GATE_CMD`, can skip the second review of an
+> accepted diff; they have not been re-measured.
 
 1. Run that `/task` line. It decomposes the goal in the background and sets your focus, the list of
    tasks a bare `/go` runs. Wait for its report (about 3 minutes in the test run).
@@ -302,7 +306,7 @@ session, so pick at most one.
 | `/retro` | Closes a cycle: nothing to do when clean, lessons and an action plan when not |
 | `/whip-doctor` | Checks backlog and worktree integrity; `--fix` repairs what it safely can |
 | `/whip-focus` · `/whip-move` | Edits what a bare `/go` runs · moves one task between states |
-| `/whip-add-agents` · `/research` | Generates specialist agents · researches a topic into a document and a task |
+| `/whip-add-skills` · `/research` | Writes role skills for your stack (`--migrate` turns specialist agents into skills) · researches a topic into a document and a task |
 | `/audit-acf-conventions` · `/commit` | acf-librarian: reports naming and layout problems (`--fix` repairs them) · stages and commits in conventional-commit form |
 | `/acf-advisor:advisor` · `/acf-advisor:board` | acf-advisor: one second opinion, or a panel. Claude Code has its own `/advisor`, so use the prefix |
 
@@ -320,7 +324,7 @@ and `/task`; you never call them directly.
 | `.acfwhip/run/`, `.acfwhip/specs/`, `.backlog/.acfw-run.json` | Runs: locks, focus, cycle and autopilot state, frozen plan copies, spec-tool results | No (gitignored) | Leave it; deleting it drops your focus and cycle state, and a paid spec tool bills again |
 | `docs/cycles/<cycle-id>/` | `/whip` drafts or imports `plan.md`, yours to edit; only the tooling writes `record.md`; `/retro` writes `retro.md` | Yes, from approval on (a draft stays untracked) | Never rename or move a cycle folder; `/whip --abandon` closes one |
 | `docs/acf/lessons/`, `docs/retrospectives/`; `docs/research/` | `/retro`; `/research` | Yes | `git rm` a lesson to retire it; delete the rest |
-| `.claude/agents/`, `docs/agents/`, `docs/development/`, `CLAUDE.md` section, `.pre-commit-config.yaml`, `.worktreeinclude`, `.gitignore` lines | `/whip-init`, `/whip-add-agents` | Yes | Delete the files; edit the lines out |
+| `.claude/agents/`, `.claude/skills/` (role skills), `docs/agents/`, `docs/development/`, `CLAUDE.md` section, `.pre-commit-config.yaml`, `.worktreeinclude`, `.gitignore` lines | `/whip-init`, `/whip-add-skills` | Yes | Delete the files; edit the lines out |
 | `docs/acf/` (except `lessons/`) | acf-librarian's and acf-whip's session-start hooks, and `/whip-init`; an unedited hook-managed copy is refreshed on session start, so commit the refresh | Yes | Delete; the hook-managed ones come back while the plugins are installed |
 | `.claude/scripts/status-line.py` (and a `.bak` after an upgrade), the `statusLine` block in `.claude/settings.json` | acf-mission-control, on session start | Your choice: the plugin never commits them | Delete the script and remove the `statusLine` block; both survive uninstalling the plugin |
 
@@ -356,8 +360,9 @@ in one line and picks up again once you have answered.
 
 **What does it cost?** More than the task size suggests; see the [cost note](#3-your-first-small-change).
 To pin cheaper models, set `ACFW_MODEL_SHELL`, `ACFW_MODEL_JUDGE` or `ACFW_MODEL_AUTHOR` in the config
-file `/whip-init` made (`.backlog/.acfw-config` on the files store). Specialists and reviewers use the
-`model:` in their `.claude/agents/<name>.md`.
+file `/whip-init` made (`.backlog/.acfw-config` on the files store). The agent that runs a task (an
+installed specialist, or `whippet` for a role skill) and the reviewer use the `model:` in their
+`.claude/agents/<name>.md`.
 
 **How do I update?** `/plugin marketplace update acf-tools`, then `/reload-plugins` or restart.
 
@@ -394,7 +399,7 @@ To contribute, start with [`CONTRIBUTING.md`](CONTRIBUTING.md). Instructions for
 repository are in [`CLAUDE.md`](CLAUDE.md). Turn on the commit hooks once per clone with
 `git config core.hooksPath .githooks`. After pushing a release, run `/plugin marketplace update acf-tools`
 and restart. Version history lives in the `CHANGELOG.md` of
-acf-whip, acf-librarian, acf-mission-control and acf-arazor-mode, for example [acf-whip](acf-whip/CHANGELOG.md).
+acf-whip, acf-librarian, acf-mission-control, acf-arazor-mode and acf-nitro, for example [acf-whip](acf-whip/CHANGELOG.md).
 
 ## Acknowledgements and license
 
