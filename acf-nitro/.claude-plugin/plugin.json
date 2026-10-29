@@ -1,7 +1,7 @@
 {
   "name": "acf-nitro",
-  "version": "1.0.4",
-  "description": "Parallel execution enforcement mode - Enthusiastic speed demon who catches sequential execution violations and calculates time waste. Enforces TodoWrite batching, parallel Task spawning, and parallel tool calls.",
+  "version": "1.0.5",
+  "description": "Parallel execution enforcement mode - Enthusiastic speed demon who catches sequential execution violations and calculates time waste. Enforces independent tool calls in one message, and subagents only for independent work that needs a fresh context.",
   "author": {
     "name": "ACF Project",
     "email": "acf@fib7.ai"
