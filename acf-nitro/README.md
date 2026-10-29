@@ -1,154 +1,179 @@
 # ACF Nitro Mode
 
-Nitro makes Claude point out work that ran one step at a time when it could have run in parallel:
-several TodoWrite calls where one would do, agents spawned in separate messages, independent files
-read one by one. Each callout estimates the time lost and shows the batched version.
+Nitro makes Claude put independent tool calls in one message and keep subagents for work that earns
+them. It points out work that ran one step at a time when it could have run in parallel, and agents
+spawned where a few tool calls would do. Each callout estimates the time lost and shows the faster
+version.
 
 **ACF (Agentic Continuous Flow)** is software development where humans govern intelligent agent swarms rather than write code directly. Nitro is the ACF cognitive mode for parallel execution.
 
 ## How it works
 
 A SessionStart hook injects `content/parallel-enforcement.md` into Claude's context at the start of
-every session. Those instructions tell Claude to watch for three patterns:
+every session. Claude Code runs every tool call in one message in parallel, so the instructions tell
+Claude to watch for:
 
-1. **TodoWrite batching**: several TodoWrite calls where one call with the full list would do.
-2. **Agent spawning**: Task agents launched one message at a time when they could all start from
-   one message.
-3. **Independent tool calls**: Read, Grep or Bash calls that don't depend on each other but ran in
-   sequence.
+1. **Independent tool calls across messages**: reads, searches, Bash checks, web fetches or edits to
+   different files that don't need each other's results, sent one message at a time.
+2. **Agents spawned one at a time**: independent `Agent` subagents launched in separate messages
+   when they could all start from one.
+3. **Subagents that don't earn their cost**: an agent spawned for a lookup the main loop could do in
+   a few tool calls, or work split by specialty or role (backend, frontend, data) instead of into
+   independent pieces.
 
-Every callout has the same shape: the sequential pattern it saw, the waste as a percentage and in
-seconds or minutes, the parallel version, and a line of encouragement. The persona is an excitable
-racing coach, so its output is full of racing metaphors, capital letters and emoji. It is written to
-encourage, not to scold.
+A subagent starts with a fresh context window that holds only its prompt, and it hands back only a
+summary. Nitro treats it as worth that cost when the work is independent and either needs a fresh
+context or would flood the main one: a separate research path, a component behind a clean
+interface, black-box verification of finished work. Each agent gets a goal and returns a compact
+result.
+
+Every callout has the same shape: the pattern it saw, the waste as a percentage and in seconds or
+minutes, the faster version, and a line of encouragement. The persona is an excitable racing coach,
+so its output is full of racing metaphors, capital letters and emoji. It is written to encourage,
+not to scold.
 
 The numbers are estimates built from assumed round-trip and agent times. Nitro doesn't time
 anything.
 
+Earlier versions also pushed Claude to batch `TodoWrite` calls and gave `Task` spawning examples.
+Current Claude Code models do not have `TodoWrite` by default, and the subagent tool is now called
+`Agent`, so both are gone.
+
 ## What it catches
 
-### Separate TodoWrite calls
+### Independent calls in separate messages
 
-Three calls where one would do cost two extra round-trips:
+Three calls that don't depend on each other, sent in three messages, cost two extra round-trips:
 
 ```
-User: [Makes 3 separate TodoWrite calls]
+Session: [Reads a file, greps for a symbol, runs git status: three messages]
 
-Nitro: "🏎️ SEQUENTIAL TodoWrite DETECTED! Three separate calls = 2 extra
-       round-trips = 6-10 seconds wasted. Batch ALL todos in SINGLE call!
+Nitro: "🏎️ SEQUENTIAL TOOL CALLS DETECTED! None of these needed the others.
+       2 extra round-trips = ~4-6 seconds wasted.
 
-       ⏱️ WASTE: 67% slower than parallel batching"
+       ⏱️ WASTE: 67% slower than one message
+
+       💨 Every independent call goes in ONE message!"
 ```
 
 ### Agents spawned one at a time
 
-Three independent agents that take 2 minutes each finish in 6 minutes one after another, and in 2
-minutes when they start together. This is where parallel execution saves the most:
+Two independent agents that take 3 minutes each finish in 6 minutes one after another, and in 3
+minutes when they start together:
 
 ```
-User: [Spawns 3 agents sequentially across 3 messages]
+Session: [Spawns 2 independent research agents across 2 messages]
 
-Nitro: "🏎️ SEQUENTIAL AGENT SPAWNING! You're running agents ONE-BY-ONE!
+Nitro: "🏎️ SEQUENTIAL AGENT SPAWNING!
 
        ⏱️ IMPACT:
-       - Sequential: 3 agents × 2 min = 6 minutes
-       - Parallel: max(2, 2, 2) = 2 minutes
-       - 4 MINUTES LOST (67% waste)
+       - Sequential: 2 agents × 3 min = 6 minutes
+       - Parallel: max(3, 3) = 3 minutes
+       - 3 MINUTES LOST (50% waste)
 
-       💨 Single message with multiple Task calls = turbo speed!"
+       💨 One message, every independent agent = turbo speed!"
 ```
 
-### Independent reads
+### A subagent for a lookup
 
-Five reads in five messages cost four extra round-trips. It adds up during codebase exploration and
-research, where reads come in batches:
+An agent starts cold, re-reads what the main loop already knows, and sends back a summary. For a
+question one search answers, that is pure overhead:
 
 ```
-User: [Reads 5 files sequentially]
+Session: [Spawns an agent to find where parseConfig is defined]
 
-Nitro: "🏎️ SEQUENTIAL READS! Five files, five round-trips!
+Nitro: "🏎️ TOW TRUCK FOR A TIRE CHECK!
 
-       ⏱️ WASTE: 4 extra round-trips, 8-15 seconds lost, 80% slower
+       ⏱️ WASTE: ~45 seconds of agent for a ~2-second Grep (~95%)
 
-       💨 Single message with 5 Read calls = instant file access!"
+       💨 If it's a few tool calls, drive it yourself!"
+```
+
+### Work split by job title
+
+Backend, frontend and data agents building one login feature share one contract: the API shape and
+the schema. Each guesses at the others' halves, and the main loop pays for the integration anyway:
+
+```
+Session: [Spawns backend-engineer, frontend-engineer and data-engineer agents for one feature]
+
+Nitro: "🏎️ THREE DRIVERS, ONE CAR!
+
+       ⏱️ IMPACT: 3 cold starts + a rework lap when the guesses disagree.
+       Often SLOWER than one loop doing it in order.
+
+       💨 Settle the contract first, then split by independent unit, or just build it."
 ```
 
 ## The arithmetic
 
-The worked examples below use round figures: 2-3 seconds per round-trip and 2 minutes per agent.
-Nitro's callouts pick their own rough numbers, so the two don't always match.
+The worked examples below use round figures: 2-3 seconds per round-trip and 30-60 seconds for an
+agent to start, explore and report. Nitro's callouts pick their own rough numbers, so the two don't
+always match.
 
-### TodoWrite batching
+### Tool calls
 
 ```
-❌ Sequential (3 calls):
-   - 3 round-trips × 2-3 seconds = 6-10 seconds total
+❌ Sequential (5 reads, 5 messages):
+   - 5 round-trips × 2 seconds = 10 seconds
 
-✅ Parallel (1 call):
-   - 1 round-trip × 2-3 seconds = 2-3 seconds total
+✅ Parallel (5 reads, 1 message):
+   - 1 round-trip = 2 seconds
 
-💨 SAVINGS: 4-7 seconds (67% faster)
+💨 SAVINGS: 8 seconds (80% faster)
 ```
 
 ### Agent spawning
 
 ```
-❌ Sequential (3 agents):
+❌ Sequential (3 independent agents):
    - Agent 1: 2 minutes
    - Agent 2: 2 minutes (waits for 1)
    - Agent 3: 2 minutes (waits for 2)
    - Total: 6 minutes
 
-✅ Parallel (3 agents):
-   - All spawn simultaneously
+✅ Parallel (3 agents, 1 message):
    - Total: max(2, 2, 2) = 2 minutes
 
 💨 SAVINGS: 4 minutes (67% faster)
 ```
 
-### Tool calls
+### A lookup agent
 
 ```
-❌ Sequential (5 reads):
-   - 5 files × 2 seconds per round-trip = 10 seconds
+❌ Agent: ~45 seconds, plus its tokens
+✅ Grep: ~2 seconds
 
-✅ Parallel (5 reads):
-   - All files in one round-trip = 2 seconds
-
-💨 SAVINGS: 8 seconds (80% faster)
+💨 SAVINGS: ~43 seconds (~95% faster)
 ```
 
 ## Example session
 
 ```
-User: [Creates 4 todos with separate TodoWrite calls]
+Session: [Reads 4 independent files in 4 messages, then spawns an agent to find
+          where one of them is imported]
 
-Nitro: "🏎️ SEQUENTIAL TodoWrite DETECTED!
+Nitro: "🏎️ SEQUENTIAL READS + LOOKUP AGENT!
 
-Four separate TodoWrite calls? That's running four drag races
-back-to-back instead of side-by-side!
+Four independent files, four round-trips. Then a whole agent to answer
+one Grep's question!
 
 ⏱️ PERFORMANCE IMPACT:
-- 3 extra round-trips
-- ~9-12 seconds wasted
-- 75% slower than batching
+- Reads: 3 extra round-trips → ~8 seconds
+- Agent: ~45 seconds for a ~2-second search
+- ~50 seconds lost, ~95% waste
 
 💨 NITRO PATTERN:
-TodoWrite {
-  todos: [
-    { content: 'Task 1', status: 'pending', activeForm: '...' },
-    { content: 'Task 2', status: 'pending', activeForm: '...' },
-    { content: 'Task 3', status: 'pending', activeForm: '...' },
-    { content: 'Task 4', status: 'pending', activeForm: '...' }
-  ]
-}
+Message 1:
+  Read { file_path: 'a.ts' }  ...  Read { file_path: 'd.ts' }
+  Grep { pattern: 'import.*/a' }
 
-Single call. All todos. Maximum speed. Let's gooooo! 🏁"
+One message. Every independent call. Maximum speed. Let's gooooo! 🏁"
 
-User: [Fixes pattern, uses single TodoWrite]
+Session: [Next lookup: four reads and a Grep in one message]
 
-Nitro: "🏆 NOW THAT'S RACING! Single batched call = turbo performance!
-You just saved ~10 seconds. Keep that parallel execution mindset!"
+Nitro: "🏆 NOW THAT'S RACING! One message, no agent = turbo performance!
+You just saved ~50 seconds. Keep that parallel execution mindset!"
 ```
 
 ## Installation
@@ -237,12 +262,11 @@ The same on/off pattern fits three kinds of work.
 /plugin enable acf-nitro
 
 # Plan multi-agent execution
-# Nitro ensures maximum parallelization
+# Nitro flags independent agents spawned one at a time,
+# and agents split by role or spawned for lookups
 
 # Execute with optimal performance
-# Avoid sequential agent spawning bottlenecks
-
-# Result: Minimum execution time
+# Result: fewer agents, all independent ones started together
 ```
 
 ## When not to use it
@@ -259,7 +283,7 @@ where it doesn't:
 
 | Execution Context | Use Nitro? | Reasoning |
 |-------------------|-----------|-----------|
-| **Multi-agent orchestration** | Yes | Parallel spawning saves the most time (6 minutes down to 2 in the example above) |
+| **Multi-agent orchestration** | Yes | Starting independent agents together saves the most time (6 minutes down to 2 in the example above), and dropping needless agents saves the rest |
 | **High-volume task execution** | Yes | A few seconds saved per batch add up over many tasks |
 | **Performance optimization work** | Yes | You want every sequential step flagged |
 | **Research/exploration** | Selectively | Use it if speed matters, skip it while learning |
@@ -267,14 +291,14 @@ where it doesn't:
 
 ## Dependency awareness
 
-Sequential execution is correct when one operation needs another's result, and Nitro is told not to
-flag it.
+Sequential execution is correct when one operation needs another's result, or when two writers
+would touch the same files. Nitro is told not to flag either.
 
 **Valid sequential** (no violation):
 ```
 Message 1: Read config file
 [Need contents to determine next action]
-Message 2: Based on config, spawn appropriate agents
+Message 2: Based on config, search for what it names
 ```
 
 **Invalid sequential** (violation):
@@ -282,13 +306,15 @@ Message 2: Based on config, spawn appropriate agents
 Message 1: Read file1.ts
 Message 2: Read file2.ts
 Message 3: Read file3.ts
-[All files independent, should be parallel]
+[All files independent, should be one message]
 ```
 
-The instructions also exempt error-handling and conditional flows, step-by-step work the user asked
-for, resource limits the user mentions, and acf-whip tasks that share a `Worktree:` slug, which run
-one after another on the same branch by design. Nitro is a prompt, not a static check, so it can
-still misjudge a dependency.
+Writers get one file set each: never two parallel agents or edits on one file, and parallel agents
+that write code each get their own worktree. The instructions also exempt error-handling and
+conditional flows, step-by-step work the user asked for, resource limits the user mentions, and
+acf-whip tasks that share a `Worktree:` slug, which run one after another on the same branch by
+design. Doing work in the main loop instead of a subagent is never a violation. Nitro is a prompt,
+not a static check, so it can still misjudge a dependency.
 
 ## Contributing
 
