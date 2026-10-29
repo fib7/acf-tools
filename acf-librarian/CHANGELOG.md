@@ -3,6 +3,18 @@
 All notable changes to acf-librarian. Format loosely follows Keep a Changelog. Releases before 1.3.0
 are recorded only in the git history.
 
+## 1.3.2: a compression example without TodoWrite
+
+- **The conventions document no longer uses `TodoWrite` as an example.** "Example Compression
+  Rules" in `docs/acf/organization.md` showed a 9-line `TodoWrite` call shortened to 4 lines. Current
+  Claude Code models do not have `TodoWrite` by default, so the rules every session receives
+  modelled a call most sessions cannot make. The example is now a list of independent checks that
+  run as one batch, compressed the same way (9 lines to 4, 56%). No rule changes.
+- An unedited copy updates itself on the next session; `content/.digests.json` records the new
+  template. A copy you edited is left alone and gets the usual one-line notice. To take the change,
+  replace the two code blocks under "Example Compression Rules" with the ones in
+  `content/organization-template.md`.
+
 ## 1.3.1: open source under Apache-2.0
 
 - **Relicensed under the Apache License 2.0.** acf-librarian was proprietary and view-only; you can

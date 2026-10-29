@@ -352,23 +352,23 @@ All documentation MUST follow the token-efficiency rules in this section.
 
 **Before** (9 lines):
 ```javascript
-TodoWrite { todos: [
-  { content: "Task 1", status: "pending", activeForm: "Working on 1" },
-  { content: "Task 2", status: "pending", activeForm: "Working on 2" },
-  { content: "Task 3", status: "pending", activeForm: "Working on 3" },
-  { content: "Task 4", status: "pending", activeForm: "Working on 4" },
-  { content: "Task 5", status: "pending", activeForm: "Working on 5" },
-  { content: "Task 6", status: "pending", activeForm: "Working on 6" },
-  { content: "Task 7", status: "pending", activeForm: "Working on 7" }
-]}
+const checks = [   // independent, so they run as one batch
+  { name: "lint",        run: "npm run lint",         parallel: true },
+  { name: "typecheck",   run: "npm run typecheck",    parallel: true },
+  { name: "unit",        run: "npm test",             parallel: true },
+  { name: "integration", run: "npm run test:int",     parallel: true },
+  { name: "e2e",         run: "npm run test:e2e",     parallel: true },
+  { name: "audit",       run: "npm audit",            parallel: true },
+  { name: "format",      run: "npm run format:check", parallel: true }
+];
 ```
 
 **After** (4 lines, 56% reduction):
 ```javascript
-TodoWrite { todos: [
-  { content: "Task 1", status: "pending", activeForm: "Working on 1" },
-  ... // 5-10 todos total
-]}
+const checks = [   // independent, so they run as one batch
+  { name: "lint", run: "npm run lint", parallel: true },
+  ... // 5-10 checks total
+];
 ```
 
 **Multiple examples** (5+ showing same pattern):
