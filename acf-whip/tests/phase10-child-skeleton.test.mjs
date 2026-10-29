@@ -31,7 +31,7 @@ function scaffold(kind, gate = 'make test') {
   return readFileSync(p, 'utf8')
 }
 
-// Replace the authored body region, exactly as an architect does.
+// Replace the body region with a test body (the shipped default body is exercised as scaffolded).
 function withBody(src, body) {
   const a = src.indexOf('// <acfw-body>')
   const b = src.indexOf('// </acfw-body>')

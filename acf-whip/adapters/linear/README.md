@@ -73,7 +73,7 @@ The original whip priority is kept verbatim in `whip_priority`.
 | `whip_key` | the task stem (identity marker) |
 | `whip_state` | whip-canonical state (source of truth) |
 | `whip_priority` | verbatim whip priority |
-| `whip_agent` | assigned agent |
+| `whip_agent` | the task's role (Assigned Agent) |
 | `whip_worktree` | worktree slug |
 | `whip_pr_group` | PR group |
 | `whip_touches` | touches-globs (comma-joined) |

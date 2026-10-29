@@ -64,6 +64,9 @@ try {
 // ============================ the mocked workflow runtime ============================
 // agent() answers by label; every call is recorded (label, prompt, opts) so assertions can read exactly
 // what each agent was told. A scenario overrides the answers it cares about.
+// No task-engineer here on purpose: the free-text goldens below were generated with this list, and the
+// prompts carry it. Since 3.7.0 a missing task-engineer runs on the default subagent (the section
+// "task-engineer missing" pins that); phase21 runs with it installed.
 const AGENTS = ['go-engineer', 'react-engineer', 'quality-reviewer']
 const stub = (o) => Object.assign({
   title: 'T', category: 'feature', priority: 'high', assignedAgent: 'go-engineer', isCodeMutating: true,
@@ -159,19 +162,26 @@ if (process.env.PHASE20_GOLDEN_SRC) {
   process.exit(0)
 }
 
-// Generated from the 3.4.2 whip-task.workflow.js (unchanged through 3.4.3) with PHASE20_GOLDEN_SRC.
-// Byte identity is the DIRECT route's promise: a free-text /task sends what 3.4.x sent, except the
-// lessons lines normalizeFreeText strips and the one sed fix noted inline.
+// Generated from the 3.7.0 whip-task.workflow.js with PHASE20_GOLDEN_SRC. Byte identity is the DIRECT
+// route's promise: a free-text /task sends what the previous release sent, except the lessons lines
+// normalizeFreeText strips and the changes below, each made on purpose:
+//   * 3.4.3: the dependency stamp's sed fix (noted inline at files/write:commit).
+//   * 3.7.0: a role is an installed agent OR a role skill. discover-agents also lists
+//     .claude/skills/*/SKILL.md (prompt and schema), recon:conventions reads role definitions, the recon
+//     bundle every planner, judge and critic prompt carries says "ROLES", the critic checks the task's
+//     role, and TASK_STUB's assignedAgent description says role (so schema:plan:0 moved with it). The
+//     roles offered leave out acf-whip's own non-implementing agents (task-engineer, quality-reviewer,
+//     retro), so the planner, recon and critic prompts list one name fewer here.
 const GOLDEN = {
-  'files/discover-agents': 'f08cf4857afa87da621eb2a879bef16d6a3e1f826148107da6cdc1638bd82d70',
+  'files/discover-agents': '107e24ce307a09f67f55f219a5903cf29b218a89c78a06c77998506b7c859c8f',
   'files/recon:backlog': '077ef2e76030043b3fc17e118a1527e01a60a33d118550e704367692b9236181',
   'files/recon:surface': '33640ce71cfd23039aebe6730d36e5f29cc229a5a9b7ff85f2705fbe4be098df',
-  'files/recon:conventions': '7d665b4a564a0c458b10d77990011dbfc5566349f06effeade04658f2a4854b9',
-  'files/plan:0': '51ca39f8bd80da1bdd0be31bdb4ade6c6718a922878786c5e5154cb88d36fd98',
-  'files/plan:1': '526da0d99585716611625af2c14d4d041dcb28c2acb9f29bf911ab86d1049b3f',
-  'files/judge:plan': 'c8e9a8b63a6af6e4536a266315839d5ef9438599688b68c38bf0dd15a249a113',
-  'files/critic:completeness': 'aeb8730676e8e997641bc9a6ea211c1ebe80933ab7ba428d7f8ae6617bedd341',
-  'files/plan:retry0': '89458f46441d02bfcd7381c03db164265187ba9ce61e1649abfa70ba6eea54dd',
+  'files/recon:conventions': 'f822682475dfb664a6af6947ac5ed61be3e542a3e39dcef086a1f65f1268e17e',
+  'files/plan:0': '8fe63535ec28d8ab00ec65bd41417a0aa819c2dffc087f8a4705ca9a999e477c',
+  'files/plan:1': '50bab7a72d5e708ad0d381e0942cbb7ec4ae1af0fcaf0f325e34843542459058',
+  'files/judge:plan': '523fd94b23f7137548903802a8172f0df521a1df37fe11f2ae17e0b7b026301b',
+  'files/critic:completeness': '36cf6ca96b1b65547aaf61037dfb03b6ec09f29c1deffe6e45c54d1ca39bb6fc',
+  'files/plan:retry0': 'a30419309991b9f94a8f64fcad7e5e7c97cd3cdbcf36fb2fbcfc78219b863f67',
   'files/author:feature-002-login-api': '705a76e81585b3250e5116ea64bb592cc2c0ecc6a1c6d1232c876c1e901a26d0',
   'files/author:feature-003-login-ui': '008dff5a90cb0582459262aa20dfb2d5ec9f8198aa649880c8d73d6935dc0fdc',
   // The ONE intentional free-text change: the dependency stamp's insert branch now hands sed a single
@@ -180,17 +190,17 @@ const GOLDEN = {
   'files/write:commit': '58a8b11710df3a2c75f8b8f427329c065fd50fe36028fcdfcc6cfc8f54857573',
   'files/verify:doctor': '37e84681f3e68aaf1ea974aa100248057badc1abd650b241dc7fce53f64e87a7',
   'files/report': '70596c2cfbc99300f915738797343a2f1e4464757633ab4c808df7f38f1e2d81',
-  'files/schema:plan:0': '9c5ca38c95c914194189147da411c7d8ba090109fc8ed9692f9aa9a3ef498895',
-  'files/schema:discover-agents': 'e9505b3f30fcdc1efd7367778839ab3ca3f6d84a616aba71c2da5d3e71420bc5',
+  'files/schema:plan:0': '875d8bab3d5521e9e7839dcdbbb1cd01f6539dbe5790fdcf2f88c3e6d8f262ef',
+  'files/schema:discover-agents': 'e05362c31b168cf2570057f2dfe91debf5f59f1f58bcf106316e5fef395ad873',
   'files/schema:write:commit': '5d1c8d1b579267a46ed32a9fd69ba48c8ac3b455e11668600d02b1b2773b230a',
-  'multica/discover-agents': 'f08cf4857afa87da621eb2a879bef16d6a3e1f826148107da6cdc1638bd82d70',
+  'multica/discover-agents': '107e24ce307a09f67f55f219a5903cf29b218a89c78a06c77998506b7c859c8f',
   'multica/recon:backlog': '2b08de6e9a2507d2144b6ea26c225ef5376f3214eddc426d086a6b813764eb01',
   'multica/recon:surface': 'f27a75da1c86c02e8c4afa31bb997a39b5b37eeaeefad4357801f3bccf258929',
-  'multica/recon:conventions': '581b60a74719ac94d6c462bfa1bcebb015149802ce0853947f3b9498c3876533',
-  'multica/plan:0': '51ca39f8bd80da1bdd0be31bdb4ade6c6718a922878786c5e5154cb88d36fd98',
-  'multica/plan:1': '526da0d99585716611625af2c14d4d041dcb28c2acb9f29bf911ab86d1049b3f',
-  'multica/judge:plan': 'c8e9a8b63a6af6e4536a266315839d5ef9438599688b68c38bf0dd15a249a113',
-  'multica/critic:completeness': 'aeb8730676e8e997641bc9a6ea211c1ebe80933ab7ba428d7f8ae6617bedd341',
+  'multica/recon:conventions': '8fa60f6af1a632bd339975b5afdef7ba40a7d625325c2105f8ec5cc620ae64d5',
+  'multica/plan:0': '8fe63535ec28d8ab00ec65bd41417a0aa819c2dffc087f8a4705ca9a999e477c',
+  'multica/plan:1': '50bab7a72d5e708ad0d381e0942cbb7ec4ae1af0fcaf0f325e34843542459058',
+  'multica/judge:plan': '523fd94b23f7137548903802a8172f0df521a1df37fe11f2ae17e0b7b026301b',
+  'multica/critic:completeness': '36cf6ca96b1b65547aaf61037dfb03b6ec09f29c1deffe6e45c54d1ca39bb6fc',
   'multica/author:feature-002-login-api': 'c344c4263ce5acb43ef90f301128b2a784506d578de76e5a39754449120bd180',
   'multica/author:feature-003-login-ui': '6fe136db3380a3d061b9a7d351ebdbda69afab44674285cf37a75b2de74d17a0',
   'multica/write:ingest': 'ec5bb5d9c92148f1081dd4d85bc3b42116f118930b8054ec36c0094920bb9baa',
@@ -333,10 +343,12 @@ const goLine = (o = {}) => {
 
 // ---- schemas: free text byte-identical, plan mode additive ----
 {
-  const HASH_TASK_STUB_342 = 'e29d4c7fcbafbc01f1223d20a396b8c6b28583eddcb4668647eff7510ead0d67'
-  const HASH_DECOMP_342 = '9c5ca38c95c914194189147da411c7d8ba090109fc8ed9692f9aa9a3ef498895'
-  check('TASK_STUB is byte-identical to 3.4.2', sha(JSON.stringify(P.TASK_STUB)) === HASH_TASK_STUB_342)
-  check('DECOMPOSITION_PLAN is byte-identical to 3.4.2', sha(JSON.stringify(P.DECOMPOSITION_PLAN)) === HASH_DECOMP_342)
+  // 3.7.0 changed ONE string on purpose: assignedAgent's description names a role (an installed agent
+  // or a role skill). Everything else in both schemas is the 3.4.2 object byte for byte.
+  const HASH_TASK_STUB_342 = '02de4d043013c1c3c69777690b0ec33b360eaf12766ec28a686f5323ce40c165'
+  const HASH_DECOMP_342 = '875d8bab3d5521e9e7839dcdbbb1cd01f6539dbe5790fdcf2f88c3e6d8f262ef'
+  check('TASK_STUB is byte-identical to 3.7.0', sha(JSON.stringify(P.TASK_STUB)) === HASH_TASK_STUB_342)
+  check('DECOMPOSITION_PLAN is byte-identical to 3.7.0', sha(JSON.stringify(P.DECOMPOSITION_PLAN)) === HASH_DECOMP_342)
   check('no plan: the schema IS the 3.4.2 object', P.planSchemaFor(null) === P.DECOMPOSITION_PLAN)
   const off = P.parseCheck(goLine({ uncovered: '', known: '', coverage: 'off' }), TR, ID)
   check('coverage off: still the 3.4.2 object (no deliverables to name)', P.planSchemaFor(off) === P.DECOMPOSITION_PLAN)
@@ -358,7 +370,8 @@ const goLine = (o = {}) => {
   const mk = (ds) => ({ tasks: [stub({ id: 'feature-010-seat-api', worktreeSlug: 'seat-api', deliverables: ds })] })
   check('free text: a sound plan has no defects', P.validatePlan(FT_PLAN, reg).length === 0)
   check('free text: deliverables are ignored entirely', P.validatePlan({ tasks: [stub({ id: 'feature-010-a', worktreeSlug: 's', deliverables: ['nonsense'] })] }, reg).length === 0)
-  // The 3.4.2 messages, verbatim, for a battery of broken free-text plans.
+  // The 3.4.2 messages, verbatim, for a battery of broken free-text plans — except the unknown-role one,
+  // which 3.7.0 rewrote to name both places a role can live (.claude/agents and .claude/skills).
   const broken = { tasks: [
     stub({ id: 'feature-010-a', worktreeSlug: 'feature-010-a', priority: 'urgent', assignedAgent: 'ghost', dependencies: ['feature-010-a', 'feature-099-nope'] }),
     stub({ id: 'Bad_ID', worktreeSlug: 'none', touchesGlobs: ['none'] }),
@@ -366,7 +379,8 @@ const goLine = (o = {}) => {
     stub({ id: 'feature-011-b', worktreeSlug: 'b', dependencies: ['feature-012-c'] }),
     stub({ id: 'feature-012-c', worktreeSlug: 'c', dependencies: ['feature-011-b'] }),
   ] }
-  check('free text: every 3.4.2 defect message is unchanged', sha(JSON.stringify(P.validatePlan(broken, reg))) === 'fa15c5e8395b2200dd8a79ea7f6ebe6c71a985d036116946ed3a9f9f1548625e')
+  check('free text: every defect message is unchanged', sha(JSON.stringify(P.validatePlan(broken, reg))) === '312a52dd19add4ded1fffd68e21620c6a855f9aecfd4180a527288bc957a0823')
+  check('...and the unknown-role defect names both places a role can live', P.validatePlan(broken, reg).some((d) => d === 'task "feature-010-a": assignedAgent "ghost" is not a role (no .claude/agents/ghost.md and no .claude/skills/ghost/SKILL.md)'))
   check('free text: an empty plan is still refused the 3.4.2 way', JSON.stringify(P.validatePlan({ tasks: [] }, reg)) === '["plan contains no tasks"]')
 
   check('plan: a task naming an open deliverable passes', P.validatePlan(mk(['D2']), reg, cyc).length === 0)
@@ -1070,6 +1084,34 @@ echo "ID=$ID"`, dir, env)
   }
 }
 
+// ============================ task-engineer missing (3.7.0) ============================
+// A project can pass /whip's setup gate with only the whippet worker installed. /task's planners,
+// judge, critic, authors and repair round dispatch task-engineer by name, and an agentType the runtime
+// does not know throws and kills the run. They now run on the default subagent, announced once.
+{
+  const without = await runWorkflow(text, FT_ARGS('files'), { agents: ['quality-reviewer', 'whippet'] })
+  const typed = without.calls.filter((c) => c.opts.agentType === 'task-engineer')
+  check('task-engineer missing: no stage is dispatched as task-engineer', typed.length === 0)
+  check('...the planners still ran', without.calls.some((c) => /^plan:/.test(c.label)))
+  check('...and the fallback is announced once, with the fix', without.logs.filter((l) => /no task-engineer agent installed/.test(l)).length === 1
+    && without.logs.some((l) => /\/whip-init/.test(l)))
+  const withTe = await runWorkflow(text, FT_ARGS('files'), { agents: [...AGENTS, 'task-engineer'] })
+  check('task-engineer installed: the planners run as task-engineer', withTe.calls.filter((c) => /^plan:/.test(c.label)).every((c) => c.opts.agentType === 'task-engineer'))
+}
+
+// ============================ roles leave out the agents that never implement (3.7.0) =============
+{
+  const procOnly = ['whippet', 'task-engineer', 'quality-reviewer', 'retro', 'lean-architect']
+  const r = await runWorkflow(text, FT_ARGS('files'), { agents: procOnly,
+    planner: () => ({ summary: 's', tasks: [stub({ id: 'feature-002-x', worktreeSlug: 'x', assignedAgent: 'task-engineer' })] }) })
+  const planPrompt = (r.calls.find((c) => /^plan:/.test(c.label)) || {}).prompt || ''
+  check('roles offered: whippet and the implementing agents, never task-engineer, quality-reviewer or retro',
+    /installed agents: whippet, lean-architect\./.test(planPrompt) && !/agents: [^\n]*task-engineer/.test(planPrompt))
+  check('...and the planner is told to use whippet only when nothing else fits', /Use whippet only when no other agent fits the work/.test(planPrompt))
+  const gate = r.calls.find((c) => /^plan:retry/.test(c.label))
+  check('a plan that assigns task-engineer is sent back as a defect', !!gate && /assignedAgent "task-engineer" is not a role/.test(gate.prompt))
+}
+
 // ============================ the skill documents the contract ============================
 {
   const skill = readFileSync(join(ROOT, 'skills', 'task', 'SKILL.md'), 'utf8')
@@ -1081,7 +1123,7 @@ echo "ID=$ID"`, dir, env)
   check('/task still fences the legacy loop to files', /files.?.?backend only/i.test(skill))
   // Every plan-mode return shape has a report instruction, including the two aborts that carry only
   // reason + nextStep (an unusable go payload, an empty agent registry).
-  check('/task covers the reason-only abort (no stopReason, no defects)', /`aborted: true` with `reason` and no `stopReason` or `defects`[^\n]*\n[^\n]*\n\s+verbatim and stop\. The run already released the lock it took\./.test(skill))
+  check('/task covers the reason-only abort (no stopReason, no defects)', /`aborted: true` with `reason` and no `stopReason` or `defects`[\s\S]{0,400}?verbatim and stop\. The run already released the lock it took\./.test(skill))
   check('/task covers a refused record: created empty, focus untouched, unrecorded listed', /`cycle\.recorded: false`[\s\S]{0,200}`created` is empty, the focus was not touched, and `cycle\.unrecorded`/.test(skill))
   check('/task covers a lost lock (LOCK|lost) and says not to re-run over it', /`LOCK\|lost`[\s\S]{0,300}Do not re-run/.test(skill))
   check('/task names dropped ids', /`cycle\.dropped`/.test(skill))

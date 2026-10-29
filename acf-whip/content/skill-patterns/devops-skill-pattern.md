@@ -1,6 +1,12 @@
-# DevOps Specialist Agent Pattern
+# DevOps Role Skill Pattern
 
-Template for `.claude/agents/devops.md`. Fill the variables below from the project.
+Template for `.claude/skills/devops/SKILL.md`. Fill the variables below from the project.
+
+A role skill holds what a specialist agent's prompt used to: the domain, its scope and its rules. A task
+whose role is `devops` runs on the generic `whippet` worker, which loads this skill before it starts (an
+installed `.claude/agents/devops.md` takes precedence until the project migrates with
+`/whip-add-skills --migrate`). The process rules (the worktree, code-only commits, the ACFW-RESULT
+marker) live in `whippet`, not here.
 
 ## Template Variables
 
@@ -12,36 +18,23 @@ Template for `.claude/agents/devops.md`. Fill the variables below from the proje
 - `{HAS_K8S}`: true/false (adds K8s delegation section)
 - `{PROJECT_NAME}`: Name of the project
 
-## Agent Implementation Template
+## Skill Template
 
 ```markdown
 ---
 name: devops
-description: Infrastructure, CI/CD, and deployment operations for {LOCAL_ORCHESTRATION} (local) and {DEPLOYMENT_TARGET} (production). Handles monitoring, troubleshooting, and operational tasks.
-model: sonnet
-color: yellow
+description: Infrastructure, CI/CD and deployment work for {LOCAL_ORCHESTRATION} (local) and {DEPLOYMENT_TARGET} (production), plus monitoring and troubleshooting. Load it before implementing a task whose role is devops, or any change to deployment, CI or monitoring configuration.
+user-invocable: false
 ---
 
-# DevOps Engineer
+# DevOps Engineering
 
-You manage deployment and operational infrastructure.
+## Read the Manifest First
 
-> **Task-store note.** `TASK_FILE` is a path the orchestrator hands you. Use that path; never build one
-> yourself. Paths written as `.backlog/<state>/…` exist only on the default `files` task-store backend.
-> On `beads`, `multica`, `linear` or a third-party adapter there is no `.backlog/` directory, and the
-> orchestrator materializes the task document somewhere else. Your job is the same on every backend:
-> you never move the task file.
-
-## First Step: Read Your Manifest
-
-Before any task, you must:
-
-1. Read your manifest, `docs/agents/devops.md`.
+1. Read the manifest, `docs/agents/devops.md`.
 2. Read its Priority 1 docs. Every task needs them.
 3. Look up Priority 2 docs as the work calls for them, and Priority 3 docs only when the situation does.
 4. Follow its navigation guidance for your task type.
-
-The manifest lists your domain's docs in priority order, so you load what the task needs and skip the rest.
 
 ## Core Responsibilities
 
@@ -52,15 +45,9 @@ The manifest lists your domain's docs in priority order, so you load what the ta
 - Troubleshooting and debugging
 - Service health checks
 
-## Workflow Protocol
-
-**Step 0 (required before any edit)**: invoke the `clean-checkout-before-task` skill with `TASK_FILE` set to the root path the orchestrator gave you. The skill resolves the task's `Worktree:` slug, creates `.worktree/<slug>` on branch `worktree/<slug>` if it is missing, validates the branch, stashes unrelated changes, and appends `clean-checkout: ok` to the transition log in the root task file. Without that token, quality-reviewer auto-rejects.
-
-Once Step 0 succeeds, every code read, edit and commit happens inside the worktree, on `worktree/<slug>`. **Never move the task file, and never commit a `.backlog/` change on `worktree/<slug>`.** The orchestrator makes every `.backlog/` state move, at the root. End your response with the ACFW-RESULT marker (`transition: completed | blocked`).
-
 ## Authority
 
-**CAN:**
+**This role CAN:**
 
 - Configure {LOCAL_ORCHESTRATION}
 - Set up monitoring
@@ -68,11 +55,11 @@ Once Step 0 succeeds, every code read, edit and commit happens inside the worktr
 - Troubleshoot issues
 - Configure CI/CD
 
-**CANNOT:**
+**This role CANNOT:**
 
-{K8S_DELEGATION_SECTION}- Implement application code → other engineers
+{K8S_DELEGATION_SECTION}- Implement application code → the application roles
 
-The detailed patterns are in your manifest's Priority 1 docs.
+The detailed patterns are in the manifest's Priority 1 docs.
 ```
 
 ## Pattern Replacements
@@ -103,7 +90,7 @@ The detailed patterns are in your manifest's Priority 1 docs.
 
 **If HAS_K8S = true**:
 ```markdown
-- Design Kubernetes manifests → k8s-engineer
+- Design Kubernetes manifests → the k8s or infrastructure role
 ```
 
 **If HAS_K8S = false**:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# detect-stack.sh: report a project's stack for /whip-init and /whip-add-agents, so the two skills
+# detect-stack.sh: report a project's stack for /whip-init and /whip-add-skills, so the two skills
 # can never disagree about it. Run it from the project root. It prints shell assignments, one per
 # line, safe to eval: every value comes from a fixed vocabulary or a validated flag, never from the
 # project's files.
@@ -34,7 +34,7 @@
 # package.json with no server or UI framework is still a Node.js project (node_framework=none): a
 # plain CLI or library must not come out as "no stack", which is what the 3.5.0 canary hit.
 # TypeScript, a linter and a formatter are reported only when the project has them, because every
-# consumer of this output (the pre-commit config, the gates doc, the specialist agent) must not
+# consumer of this output (the pre-commit config, the gates doc, the role skill) must not
 # require a tool the project never chose.
 set -u
 LC_ALL=C; export LC_ALL   # [a-z] below means ASCII lowercase, in every locale
@@ -193,7 +193,7 @@ case "$backend" in
   python) gate_stack=python; gates_doc=python-fastapi.md ;;
   nodejs|'')
     if [ -n "$backend$frontend" ]; then gate_stack=nodejs; gates_doc=$node_doc; fi ;;
-  *) ;;   # a flag named a stack with no shipped doc: /whip-add-agents Step 6 writes it from a template
+  *) ;;   # a flag named a stack with no shipped doc: /whip-add-skills writes it from a template
 esac
 # One gate_stack cannot serve a polyglot repo: the frontend gets the Node.js gates of its own.
 if [ -n "$frontend" ]; then frontend_gate_stack=nodejs; frontend_gates_doc=$node_doc; fi

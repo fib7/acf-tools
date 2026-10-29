@@ -6,8 +6,7 @@ allowed-tools:
   - Bash
   - Glob
   - Read
-  - TodoWrite
-  - Task
+  - Agent
   - Workflow
 ---
 
@@ -35,7 +34,7 @@ What one `/go` run does:
 1. Capture the trunk identity at startup, and refuse on a detached HEAD.
 2. Loop until every task is in a terminal state.
 3. Process every due state transition each iteration, gated on dependencies.
-4. Partition pending tasks by `Worktree:` slug and dispatch at most one specialist per slug, in parallel across slugs.
+4. Partition pending tasks by `Worktree:` slug and dispatch at most one worker per slug, in parallel across slugs. A task's role decides the worker (see **Role routing** below).
 5. After dispatch returns, integrate every newly accepted worktree into the local trunk in dependency (topological) order. This is the default; see "Integration mode" below.
 6. Run the quality-gate auto-fix before processing.
 7. Exit only when 100% of tasks are terminal, or when a human has to step in.
@@ -50,7 +49,7 @@ What one `/go` run does:
 /go --all                                    every actionable task in the backlog
 /go api-014-token-refresh ui-021-login-form  exactly those two, plus their unmet dependencies
 /go MUL-4821                                 native backend ids work too
-/go frontend tasks only                      everything a frontend agent owns
+/go frontend tasks only                      every task whose role is frontend work
 /go bugfixes                                 the fix/bug tasks
 /go high priority backend                    any predicate over the backlog
 ```
@@ -94,7 +93,7 @@ The `RunReport` echoes `scopeFilter` (your words), `scopedTo` (what you asked fo
 
 ## Integration mode
 
-**Default (LP-CAS, 3.0.0)**: the orchestrator lands each newly accepted task on the live trunk through the `integrate-lpcas` skill. The task's change becomes a single-parent candidate, is cherry-picked onto the live tip, is committed together with an in-tree ledger marker, passes the union gate, and lands by compare-and-swap. The marker's presence on trunk is the only integration oracle: no cached snapshot, no rebase. Conflicts go to the task's `assigned_agent`, acting as resolver. See `skills/integrate-lpcas/SKILL.md`. `workflows/whip-go.workflow.js` is the authoritative implementation; the bash loop further down mirrors it and runs only when the Workflow tool is unavailable.
+**Default (LP-CAS, 3.0.0)**: the orchestrator lands each newly accepted task on the live trunk through the `integrate-lpcas` skill. The task's change becomes a single-parent candidate, is cherry-picked onto the live tip, is committed together with an in-tree ledger marker, passes the union gate, and lands by compare-and-swap. The marker's presence on trunk is the only integration oracle: no cached snapshot, no rebase. A conflict goes to the task's resolved role, acting as resolver: the installed agent of that name, else `whippet` loading the role skill (see **Role routing** below). The child harness's default resolve body is one resolver stage on that role, and the locked verify-resolve probe stays the authority on whether the conflict is resolved. See `skills/integrate-lpcas/SKILL.md`. `workflows/whip-go.workflow.js` is the authoritative implementation; the bash loop further down mirrors it and runs only when the Workflow tool is unavailable.
 
 **Override**: if the project's `CLAUDE.md` (or other persistent agent instructions) asks for a different integration strategy, such as "open a PR per PR Group via `gh pr create` instead of merging locally", follow it and skip Step 4.5. The loop then goes back to the 1.2.0 terminal check (`accepted ∪ blocked`), and the operator handles integration.
 
@@ -110,6 +109,29 @@ An **unrecognized value is FATAL** (`acfw-store` exits 2). It never falls back t
 | **Does not** | Push anything. Run `gh pr create`. Read or set `PR Group` (it is authored, validated and stored, but drives no behavior). Check whether trunk is protected, has a remote, or is behind `origin`. Integration is left entirely to the operator: acf-whip stops at accepted. |
 
 **If a clean trunk matters as much as review gating, use a non-files task store.** `/go` commits `.backlog/` state transitions to the trunk branch in **both** modes, and the writer (`skills/go/bin/apply-transition.sh`) refuses to run anywhere else. A files-backed run therefore puts a stream of `task: <stem> pending -> in-progress` commits on local trunk whatever the integration mode. With `beads`, `multica` or `linear` (see `adapters/`), task state lives outside git and trunk sees only deliverables. The LP-CAS ledger stays in git on every backend.
+
+## Role routing
+
+A task's `Assigned Agent` field (`agent` in the snapshot; the assignee on beads, `whip_agent` on
+multica and linear) names its **role**. The label stays "Assigned Agent" so existing tasks keep
+working, but since 3.7.0 the role is either an installed agent or a role skill. The orchestrator
+resolves it the same way for every implementation unit and every conflict resolver (`resolveRole` in
+`workflows/whip-go.workflow.js`):
+
+1. **The role names an installed agent** (`.claude/agents/<role>.md`): that agent runs the task,
+   exactly as before 3.7.0. An agent wins over a role skill of the same name, so a project keeps
+   running its specialist agents until it converts them with `/whip-add-skills --migrate`.
+2. **Otherwise `whippet` runs it**, or the runtime's default subagent when `whippet` is not
+   installed. When `.claude/skills/<role>/SKILL.md` exists, the prompt tells the worker to load that
+   role skill first. A task with no role runs on `whippet` with no skill.
+
+Every implementation prompt also carries a GOAL line: when the task's Documentation field names a
+plan (`docs/cycles/<ID>/plan.md`), read that plan's goal and the task's deliverable ids before
+starting. Reviews never follow the role: they always run as `quality-reviewer`.
+
+A role that names neither an installed agent nor a role skill is the doctor's `unknown-agent` FATAL,
+which holds that task out of the run. Before 3.7.0 the role went straight into the agent type
+unchecked, and the runtime threw on an unknown agent.
 
 ---
 
@@ -227,7 +249,7 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
 
    | Predicate | Match on |
    |---|---|
-   | "frontend tasks" | `agent` (e.g. `frontend-engineer`), `touchesGlobs` (`src/web/**`), `slug` |
+   | "frontend tasks" | `agent`, which holds the task's role (e.g. `react-engineer`), `touchesGlobs` (`src/web/**`), `slug` |
    | "bugfixes" | `stem` (`fix-*`, `bug-*`); stems are descriptive kebab-case by convention |
    | "high priority" / "blockers" | `priority` (blocker \| critical \| high \| medium \| low) |
    | "the auth work" | `slug`, `stem` |
@@ -261,7 +283,9 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
              scopeSource: "focus" | "args",
              // step 2's `acfw-store info` resolved these from env > .acfwhip/config > defaults.
              // Pass both objects through verbatim; omit them only if `info` predates 3.4.0.
-             models: <info.models>, efforts: <info.efforts> }
+             models: <info.models>, efforts: <info.efforts>,
+             // 3.7.0: the project's ACFW_GATE_CMD, empty when unset. Pass it through verbatim.
+             gateCmd: "<info.gateCmd>" }
    })
    ```
 
@@ -279,18 +303,26 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
    `scriptPath` resolves and the legacy loop is the only correct path. That loop is
    **files-backend only**, so on any other store report the refusal and stop.
 
-   **Optional args (3.2.0 per-task child workflows).** Every dispatched unit runs as its own nested
-   workflow by default; these tune or disable that:
+   **Optional args (per-task child workflows).** Every dispatched unit runs as its own nested
+   workflow by default. The bootstrap scaffolds one default harness per kind per run (`impl`,
+   `direct`, `review`, `resolve`) into `.acfwhip/run/child/_default/<kind>.workflow.js`, and every
+   unit of a kind runs that file with its own args. The `impl` harness is checkout → implement →
+   bounded gate loop → adversarial diff review (`quality-reviewer`) → verify, with a stage ledger that
+   lets a re-dispatch replay completed stages. Nothing is authored per task: before 3.7.0 a
+   workflow-architect agent wrote each unit's harness, and that agent, its validator and its amend loop
+   are gone. When a harness throws, the scout records the progress, uncommitted work is committed as
+   WIP, and the task falls back to single-agent dispatch. There is no repair round. These args tune or
+   disable the harness:
 
    | Arg | Default | Effect |
    |-----|---------|--------|
-   | `escalate` | `true` | `false` reverts to byte-identical 3.1.0 single-agent dispatch. **Try this first if a run looks hung**: at the default depth, expect roughly 2-4× the per-iteration wall clock. |
+   | `escalate` | `true` | `false` runs every unit as one agent call (the 3.1.0 single-agent dispatch), with no child harness. **Try this first if a run looks hung**: at the default depth, expect roughly 2-4× the per-iteration wall clock. |
    | `escalateReview` | `false` | Turns on the multi-lens review panel. Off by default because it is the only *subtractive* seam: it can reject work that would otherwise have shipped, against a hard 3-rejection terminal. |
-   | `maxAmend` | `2` | Repair rounds when an authored harness throws. Two convergence gates usually cut it to one. |
-   | `maxReject` | `3` | How many rejections a task may take before the orchestrator blocks it for redesign. Raise it for exploratory work; lower it to fail fast. It applies at all four decision sites (scheduler, retry self-heal, needsOperator report, and the architect's attempt briefing), so a run under a non-default cap stays consistent. The run report echoes the value. |
-   | `maxBlock` | `3` | How many times a specialist may re-block the same task before it stops being re-unblocked and is surfaced for an operator. |
+   | `maxReject` | `3` | How many rejections a task may take before the orchestrator blocks it for redesign. Raise it for exploratory work; lower it to fail fast. It applies at all four decision sites (the rejection self-heal, the blocked→pending unblock pass, the no-progress guard, and the needsOperator report), so a run under a non-default cap stays consistent. The run report echoes the value. |
+   | `maxBlock` | `3` | How many times a task's worker may re-block it before it stops being re-unblocked and is surfaced for an operator. |
    | `agentBudget` | `8` | Agent ceiling for one harness (enforced inside the child, not advisory). |
    | `agentCap` | `1000` | The run's total agent budget. Drives the FULL → LEAN → DIRECT → CLOSE ladder. |
+   | `gateCmd` | *(from `acfw-store info`)* | The project's `ACFW_GATE_CMD`. Baked into each task harness's gate stage, which then runs exactly that command. Only then can an in-harness `quality-reviewer` accept of the gated commit replace the separate review (`escalation.reviewSkipped`); with no gate configured every task is reviewed separately. |
    | `shellModel` | `haiku` | Alias for `models.shell`, kept for compatibility. |
 
    **Model routing (3.4.0).** Agents are routed by what they do. Pass `models` through from
@@ -299,11 +331,11 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
 
    | Tier | Default | What it covers |
    |------|---------|----------------|
-   | `models.shell` | `haiku` | Bootstrap, scan, the single writer, integrate, drain, scout, harness validator, unlock: every agent that runs a fixed command and copies stdout into a schema. |
+   | `models.shell` | `haiku` | Bootstrap, scan, the single writer, integrate, drain, scout, unlock: every agent that runs a fixed command and copies stdout into a schema. |
    | `models.judge` | *(session)* | `/task` planners, the judge, the critic. |
    | `models.author` | *(session)* | `/task` task-document authors. |
-   | *(per agent)* | *(their frontmatter)* | Specialists and reviewers run on the `model:` declared in `.claude/agents/<name>.md`, when it declares one. |
-   | *(fixed)* | *(session)* | The workflow architect and the conflict resolver. Not knobs. |
+   | *(per agent)* | *(their frontmatter)* | The agent that runs a task (an installed specialist agent, or `whippet` for a role skill) and the reviewer run on the `model:` declared in the frontmatter of their `.claude/agents/<name>.md`, when it declares one. |
+   | *(fixed)* | *(session)* | The conflict resolver: the session model, or the `model:` its resolving agent declares. Not a knob. |
 
    `efforts.shell` pins reasoning effort for the shell tier (`ACFW_EFFORT_SHELL`, env >
    `.acfwhip/config`, reported by `acfw-store info` as `efforts.shell`). It ships **unset** on
@@ -314,8 +346,10 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
    every agent call in the run.
 
    The report's `agentsByTier` counts agents where they are **charged**, so it includes a retried
-   call and every agent a child harness spends. `child` is its own tier. `untiered` catches any
-   dispatch that went through neither helper, so it shows up as a number instead of vanishing.
+   call and every agent a child harness spends. Its tiers are `shell`, `specialist` (every agent
+   that runs a task, `whippet` included), `review`, `resolver`, `child` and `untiered`. `child` is
+   its own tier. `untiered` catches any dispatch that went through neither helper, so it shows up as
+   a number instead of vanishing.
 
    **Run-scope args (3.2.3).** All three come from step 3 and are omitted together on a
    full-backlog run:
@@ -340,9 +374,10 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
    dispatcher (`acfw-store`), never a battery by path, which is why they work on every backend.
 
    The **Model routing** table above decides which model runs what. In short: the shell tier covers
-   every agent that runs a fixed command and copies stdout into a schema, specialists and reviewers
-   take the `model:` their own agent file declares, and only the architect and the conflict resolver
-   are pinned to the session model.
+   every agent that runs a fixed command and copies stdout into a schema, the agent that runs a task
+   (a specialist agent or `whippet`) and the reviewer take the `model:` their own agent file's
+   frontmatter declares, and the conflict resolver takes the `model:` of the agent its role resolves
+   to (an installed agent, or `whippet`), else the session model.
 5. When it completes, report the returned `RunReport` (completed?, iterations, finalCounts,
    integrated[], stopReason). If it returns `aborted: true`, surface `reason` and `fatals` and
    **stop**. An aborted report can still carry `integrationWarnings[]` if the run landed work before
@@ -390,14 +425,32 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
    ids" is the wrong advice for someone whose ids were fine. `'gated[]'` explains a `no-progress` exit by naming the dependency each pending task is
    waiting on.
 
-   Also surface `escalation{}` and `agentsUsed`/`agentCap`. Without them an operator cannot tell a
-   fully escalated run from one that silently degraded to 3.1.0 dispatch. In particular:
+   Also surface `escalation{}`, `roles{}` and `agentsUsed`/`agentCap`. Without them an operator
+   cannot tell a fully escalated run from one that silently degraded to 3.1.0 dispatch.
+   `escalation` is `{enabled, reviewEnabled, childRuns, fellBack, stagesReplayed, reviewSkipped,
+   faults}`. In particular:
    - `stopReason: 'agent-cap-reached'` is a **clean** stop, not a failure. In-flight work was
      finished and integrated, every completed harness stage is on disk under the same attempt key,
      and re-running `/go` replays them for free and continues.
-   - `escalation.authored === 0` with `escalation.fellBack > 0` means no harness was ever authored.
-     Check that `skills/lib/bin/acfw-child-*` are executable and `.claude/agents/` is populated.
+   - `escalation.childRuns === 0` with `escalation.fellBack > 0` means no child harness ran this
+     run: every unit fell back to single-agent dispatch. Check that `skills/lib/bin/acfw-child-*`
+     are executable. `escalation.faults` names what each harness threw.
    - `escalation.stagesReplayed` is work a re-run did **not** have to redo.
+   - `escalation.reviewSkipped` counts tasks accepted on the child harness's own review: one review
+     per accepted diff, available only when `escalation.gateConfigured` is true (`ACFW_GATE_CMD` is
+     set). The harness's gate ran that command and passed, and its adversarial stage ran as
+     `quality-reviewer` and accepted that same commit, which is the commit the harness reports, so `/go` skipped its separate
+     review and moved the task to accepted with the note "accepted by the in-harness adversarial
+     review (quality-reviewer) at <sha>". It does so only when all of these hold: the review panel
+     is off, the verdict is `accept`, the reviewed sha equals the reported commit, and a
+     deterministic probe observed the task's clean-checkout token. Everything else gets the full
+     review, as before: legacy dispatch, a non-code task, a fix or a verify-stage commit after the
+     harness review, the panel on, or a token not observed.
+   - `roles` is `{worker, workerInstalled, agents, skills}`: the generic worker's name (`whippet`),
+     whether it is installed, and how many installed agents and project skills (every
+     `.claude/skills/*/SKILL.md`) the bootstrap found.
+     `workerInstalled: false` means every task whose role is a skill ran on the runtime's default
+     subagent instead of `whippet`. Tell the operator to run `/whip-init`, which installs it.
 
    **After reporting the RunReport, do what its `nextStep` says.** This paragraph only points at the
    field; the exact command and flags live there, because after a long background run the completion
@@ -445,8 +498,8 @@ WHILE (terminal_tasks < total_tasks):
   iteration++
   1. Quality Gate Auto-Fix (stack-specific)
   2. Scan ALL Workflow States
-  3. Process ALL Transitions (TodoWrite single call), gating on dependencies
-  4. Partition pending by Worktree slug; dispatch one specialist per slug (parallel across slugs)
+  3. Process ALL Transitions (list them once, then apply), gating on dependencies
+  4. Partition pending by Worktree slug; dispatch one worker per slug (parallel across slugs)
   4.5. Integrate Newly-Accepted (default mode): topo-sort by deps; LP-CAS onto live trunk
   5. Check Completion (exit if 100%, else CONTINUE)
   6. Prevent Infinite Loop (max 1000 iterations)
@@ -509,15 +562,15 @@ The same doctor runs once per iteration (lite recheck, Step 0 below); a FATAL in
 
 ## Backlog state lives at root (single writer)
 
-The orchestrator (this skill, running as the parent agent at `$ACFW_TRUNK_ROOT` on the trunk branch) is the **only writer of `.backlog/` files**. Specialists and quality-reviewer **do not** move task files between state folders. They report their decision in the `ACFW-RESULT` marker (defined below) when their Task() returns. The orchestrator parses the marker, does the file move, `git mv` and commit on the trunk branch, and continues.
+The orchestrator (this skill, running as the parent agent at `$ACFW_TRUNK_ROOT` on the trunk branch) is the **only writer of `.backlog/` files**. Workers and quality-reviewer **do not** move task files between state folders. They report their decision in the `ACFW-RESULT` marker (defined below) when their Agent call returns. The orchestrator parses the marker, does the file move, `git mv` and commit on the trunk branch, and continues.
 
-**task-engineer transitions** (creation N/A→pending, retry rejected→pending, unblock blocked→pending, redesign rejected→blocked at the retry cap, `MAX_REJECT_RETRY`/`maxReject`, currently 3) also happen at root. task-engineer never invokes `clean-checkout-before-task` and never enters a worktree.
+**Bookkeeping transitions** (retry rejected→pending, unblock blocked→pending, redesign rejected→blocked at the retry cap, `MAX_REJECT_RETRY`/`maxReject`, currently 3, and the in-progress→blocked timeout) are the orchestrator's own, at root. They are plain rules over the task's counts and dependencies, so no agent is dispatched for them: the orchestrator calls `apply-transition.sh` directly (Step 3). The workflow does the same in script code (`planUnblockAndTimeout` and the rejection self-heal in `workflows/whip-go.workflow.js`). Only task creation (N/A→pending) belongs to task-engineer, through `/task`.
 
-**Specialists** do code work in their worktrees on `worktree/<slug>`. Their commits on the worktree branch hold code only, never `.backlog/` changes.
+**Workers** (the agent that runs a task's role: see **Role routing** above) do code work in their worktrees on `worktree/<slug>`. Their commits on the worktree branch hold code only, never `.backlog/` changes.
 
 ### ACFW-RESULT marker
 
-Every implementer specialist and every quality-reviewer ends its Task() output with one marker block, which the orchestrator parses:
+Every implementing worker and every quality-reviewer ends its Agent call's output with one marker block, which the orchestrator parses:
 
 ```
 ACFW-RESULT:
@@ -556,7 +609,7 @@ acfw_integrated_keys "$ACFW_TRUNK_ROOT" "$ACFW_TRUNK_BRANCH"                    
 
 ### Orchestrator move primitive
 
-After every Task() return, parse the marker and perform the move at root:
+After every Agent call returns, parse the marker and perform the move at root:
 
 ```bash
 # Parses the ACFW-RESULT marker, then delegates the move + transition-log + commit to the
@@ -627,7 +680,7 @@ acfw_apply_result() {
 }
 ```
 
-Used after every specialist and quality-reviewer dispatch.
+Used after every worker and quality-reviewer dispatch.
 
 ---
 
@@ -702,7 +755,7 @@ done
 
 ## Step 0: Per-Iteration Integrity Recheck (doctor-lite)
 
-At the top of each iteration, re-run the doctor in report-only mode; the pre-loop gate already applied the repairs. A FATAL introduced mid-run (say, a task-engineer retry that created a cycle, or a half-applied transition after a crash) aborts the loop instead of dispatching against inconsistent state.
+At the top of each iteration, re-run the doctor in report-only mode; the pre-loop gate already applied the repairs. A FATAL introduced mid-run (say, a hand-edited dependency that created a cycle, or a half-applied transition after a crash) aborts the loop instead of dispatching against inconsistent state.
 
 ```bash
 if ! REPORT=$(ACFW_TRUNK_ROOT="$ACFW_TRUNK_ROOT" bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" doctor --quiet); then
@@ -797,32 +850,47 @@ fi
 
 ## Step 3: Process All Transitions
 
-Build the complete transition list in a single TodoWrite call.
+Work out every transition due this iteration (A-E below) before you apply any of them. Then print
+them as one short list in your own output, so the operator can follow the run:
+
+```
+⚡ Transitions due (iteration 4):
+   retry    feature-001  rejected → pending (rejection 1/3)
+   unblock  feature-002  blocked → pending (dependencies resolved)
+   start    feature-003  pending → in-progress
+   start    feature-007  pending → in-progress
+   review   feature-004  completed → in-review
+   timeout  feature-005  in-progress → blocked (stale ≥8h)
+```
+
+A, B and E are bookkeeping: apply them at root, one at a time, with the single writer. C and D are
+applied by the pre-moves in Step 4 and by the reviewer dispatch.
+
+```bash
+MOVE="${CLAUDE_PLUGIN_ROOT}/skills/go/bin/apply-transition.sh"
+# bash "$MOVE" <task_file> <to_state> orchestrator "<reason>" 0
+```
 
 ### Transition Logic
 
 #### A. Retry Rejected Tasks
 
 For each task in `.backlog/rejected/`:
-1. Read `rejection_count` from the task metadata.
-2. If `rejection_count < 3`: retry it (increment the attempt).
-3. If `rejection_count >= 3`: block it for redesign.
-
-```javascript
-// Example todo
-{
-  content: "Retry feature-001 (rejected→pending, attempt 2/3)",
-  status: "pending",
-  activeForm: "Retrying feature-001 after rejection"
-}
-```
+1. Read `Rejection Count` from the task metadata.
+2. If it is below the cap (`maxReject`, default 3): retry it,
+   `bash "$MOVE" "$f" pending orchestrator "retry (rejection N/3)" 0`.
+3. Otherwise block it for redesign,
+   `bash "$MOVE" "$f" blocked orchestrator "max rejections (N) — blocked for redesign" 0`.
 
 #### B. Unblock Tasks with Resolved Dependencies
 
 For each task in `.backlog/blocked/`:
-1. Read `Dependencies` from task metadata.
-2. For each dependency `dep`, check the **dependency-gating rule** below.
-3. If every dep is satisfied, unblock it (blocked→pending).
+1. Skip it if its `Rejection Count` or its `Block-Count` has reached its cap (3). A task blocked for
+   redesign, or re-blocked three times by its worker, stays blocked for an operator.
+2. Read `Dependencies` from task metadata.
+3. For each dependency `dep`, check the **dependency-gating rule** below.
+4. If every dep is satisfied, unblock it,
+   `bash "$MOVE" "$f" pending orchestrator "dependencies resolved — unblocked" 0`.
 
 #### C. Start Pending Tasks
 
@@ -840,72 +908,28 @@ A task may dispatch only from a codebase that already contains all its dependenc
 
 In override (PR) mode no marker is ever written, so acceptance satisfies cross-slug deps too, and the operator owns the ordering. The doctor relaxes its `cross-slug-dep-not-integrated` FATAL to match (`--mode override`, or the resolved pin). **The scheduler and the doctor must agree here.** When they disagreed, this gate dispatched the dependent and the next per-iteration doctor recheck aborted the run on the state the scheduler had just chosen.
 
-```javascript
-{
-  content: "Process feature-003 (pending→in-progress, deps integrated)",
-  status: "pending",
-  activeForm: "Processing feature-003"
-}
-```
-
 #### D. Review Completed Tasks (mandatory)
 
 For each task in `.backlog/completed/`:
 1. The **orchestrator**, at root, pre-moves completed→in-review (atomic mv + commit on trunk).
 2. Dispatch quality-reviewer with `TASK_FILE=$ACFW_TRUNK_ROOT/.backlog/in-review/<file>.md`.
-3. When the Task() returns, the orchestrator parses ACFW-RESULT and applies in-review→accepted or in-review→rejected through `acfw_apply_result`.
+3. When the Agent call returns, the orchestrator parses ACFW-RESULT and applies in-review→accepted or in-review→rejected through `acfw_apply_result`.
 
-```javascript
-{
-  content: "Review feature-004 (completed→in-review→[accepted|rejected])",
-  status: "pending",
-  activeForm: "Reviewing feature-004"
-}
-```
+This loop runs no child harness, so every completed task gets this review. The in-harness review that
+lets the workflow skip it (`escalation.reviewSkipped`) does not exist here.
 
 #### E. Timeout In-Progress Tasks (operator threshold, default 8h)
 
 For each task in `.backlog/in-progress/`:
 1. Read the timestamp from the transition log.
-2. If it is older than `ACFW_INPROGRESS_TIMEOUT_HOURS` (env > `.backlog/.acfw-config` > default **8h**), time it out (in-progress→blocked).
-
-```javascript
-{
-  content: "Timeout feature-005 (in-progress→blocked, stale)",
-  status: "pending",
-  activeForm: "Timing out feature-005"
-}
-```
-
-### TodoWrite (Single Call)
-
-```javascript
-TodoWrite({
-  todos: [
-    // All retry transitions
-    { content: "Retry feature-001 (rejected→pending, attempt 2/3)", status: "pending", activeForm: "Retrying feature-001" },
-
-    // All unblock transitions
-    { content: "Unblock feature-002 (dependencies resolved)", status: "pending", activeForm: "Unblocking feature-002" },
-
-    // All start transitions
-    { content: "Process feature-003 (pending→in-progress)", status: "pending", activeForm: "Processing feature-003" },
-    { content: "Process feature-007 (pending→in-progress)", status: "pending", activeForm: "Processing feature-007" },
-
-    // All review transitions (MANDATORY)
-    { content: "Review feature-004 (completed→in-review)", status: "pending", activeForm: "Reviewing feature-004" },
-
-    // All timeout transitions
-    { content: "Timeout feature-005 (in-progress→blocked)", status: "pending", activeForm: "Timing out feature-005" }
-  ]
-})
-```
+2. If it is older than `ACFW_INPROGRESS_TIMEOUT_HOURS` (env > `.backlog/.acfw-config` > default **8h**), time it out,
+   `bash "$MOVE" "$f" blocked orchestrator "timeout >=8h — stale dispatch" 0`.
 
 ---
 
 ## Step 4: Partition by Worktree, Then Spawn
 
-**Concurrency rule (mandatory)**: parallel across worktrees, sequential within one. Each task declares `Worktree: <slug>` in its front-matter. Specialists invoke `clean-checkout-before-task` as Step 0, and that skill uses git's worktree branch registry as the lock. Do not bypass the partition.
+**Concurrency rule (mandatory)**: parallel across worktrees, sequential within one. Each task declares `Worktree: <slug>` in its front-matter. Workers invoke `clean-checkout-before-task` as Step 0, and that skill uses git's worktree branch registry as the lock. Do not bypass the partition.
 
 ### Step 4a: Partition pending tasks by Worktree
 
@@ -984,9 +1008,10 @@ done
 return 0
 ```
 
-### Step 4b: Spawn one specialist per worktree-group
+### Step 4b: Spawn one worker per worktree-group
 
-For each task in `DISPATCH_QUEUE`, spawn the assigned specialist. The spawns run in parallel: each works on a distinct `Worktree:` slug, so on a distinct branch and worktree, and they share no `.git/index`.
+For each task in `DISPATCH_QUEUE`, spawn the worker its role resolves to (see **Worker selection**
+below). The spawns run in parallel: each works on a distinct `Worktree:` slug, so on a distinct branch and worktree, and they share no `.git/index`.
 
 The orchestrator pre-moves each task `pending → in-progress` at root (single writer, atomic), then dispatches:
 
@@ -1001,19 +1026,23 @@ for f in "${DISPATCH_QUEUE[@]}"; do
 done
 ```
 
-Then issue the Task() calls in a single message (one per slug), passing the **root path** as `TASK_FILE`. The specialist prompt forbids moving the task file:
+Then issue the Agent calls in a single message (one per slug), passing the **root path** as `TASK_FILE`. The worker prompt forbids moving the task file:
 
 ```markdown
-Agent 1 (Worktree: alpha): go-engineer
+Agent 1 (Worktree: alpha): go-engineer        (role go-engineer; .claude/agents/go-engineer.md is installed)
   TASK_FILE=$ACFW_TRUNK_ROOT/.backlog/in-progress/feature-003.md
+  GOAL: if the task's Documentation names docs/cycles/<ID>/plan.md, read that
+  plan's goal and the task's deliverable ids first.
   Rules: invoke clean-checkout-before-task as Step 0; do code work
   inside .worktree/alpha; do NOT move the task file or commit any
   .backlog/ changes; end your response with the ACFW-RESULT marker.
-Agent 2 (Worktree: beta): react-engineer (same rules)
-Agent 3 (Worktree: gamma): quality-reviewer (same rules; transition is accepted | rejected)
+Agent 2 (Worktree: beta): whippet             (role react-engineer; only .claude/skills/react-engineer/SKILL.md exists)
+  ROLE SKILL: load the react-engineer skill first (Skill tool, else Read
+  .claude/skills/react-engineer/SKILL.md). Same GOAL line and rules.
+Agent 3 (Worktree: gamma): quality-reviewer   (a review; same rules, transition is accepted | rejected)
 ```
 
-After all Task() calls return, the orchestrator parses each agent's ACFW-RESULT marker and calls `acfw_apply_result` to make the matching `.backlog/` move at root (in-progress→completed, in-review→rejected, and so on).
+After all Agent calls return, the orchestrator parses each agent's ACFW-RESULT marker and calls `acfw_apply_result` to make the matching `.backlog/` move at root (in-progress→completed, in-review→rejected, and so on).
 
 **Within-group serialization**: tasks that share a slug are never dispatched in the same iteration. They wait until the in-progress task in their slug terminates.
 
@@ -1058,29 +1087,36 @@ checkout the smallest window in which to destroy them.
 
 | Transition | Performed by | Notes |
 |------------|--------------|-------|
-| retry (rejected→pending) | task-engineer at root | Adjusts rejection_count narrative; orchestrator commits the move on trunk after task-engineer returns. task-engineer never enters a worktree. |
-| unblock (blocked→pending) | task-engineer at root | Validates dependencies satisfied (cross-slug deps need their ledger marker on trunk). |
-| dispatch (pending→in-progress) | **orchestrator** at root, before Task() | Single writer; atomic mv + commit on trunk before specialist starts. |
-| start work | specialist agent inside worktree | Reads task at root path; does code work in `.worktree/<slug>`; commits code only on `worktree/<slug>`; never moves task file. Returns ACFW-RESULT. |
-| in-progress→completed | **orchestrator** at root, on specialist's `transition: completed` signal | acfw_apply_result moves + commits on trunk. |
-| in-progress→blocked | **orchestrator** at root, on specialist's `transition: blocked` signal | Same. |
-| completed→in-review | **orchestrator** at root, before reviewer Task() | Pre-move + commit on trunk (mirrors dispatch). |
+| retry (rejected→pending) | **orchestrator** at root, no agent | Rejection Count below the cap (`maxReject`, default 3). `apply-transition.sh`, note `retry (rejection N/3)`. The workflow does the same in script code (its rejection self-heal). |
+| redesign (rejected→blocked) | **orchestrator** at root, no agent | Rejection Count at the cap. Note `max rejections (N) — blocked for redesign`; the task stays blocked for an operator. |
+| unblock (blocked→pending) | **orchestrator** at root, no agent | Every dependency satisfied (cross-slug deps need their ledger marker on trunk), and neither Rejection Count nor Block-Count at its cap. The workflow computes this in `planUnblockAndTimeout`. |
+| dispatch (pending→in-progress) | **orchestrator** at root, before the Agent call | Single writer; atomic mv + commit on trunk before the worker starts. |
+| start work | the task's worker, inside the worktree | The installed agent its role names, else `whippet` with the role skill. Reads task at root path; does code work in `.worktree/<slug>`; commits code only on `worktree/<slug>`; never moves task file. Returns ACFW-RESULT. |
+| in-progress→completed | **orchestrator** at root, on the worker's `transition: completed` signal | acfw_apply_result moves + commits on trunk. |
+| in-progress→blocked | **orchestrator** at root, on the worker's `transition: blocked` signal | Same. |
+| completed→in-review | **orchestrator** at root, before the reviewer's Agent call | Pre-move + commit on trunk (mirrors dispatch). |
 | in-review→accepted | **orchestrator** at root, on reviewer's `transition: accepted` signal | acfw_apply_result. |
 | in-review→rejected | **orchestrator** at root, on reviewer's `transition: rejected` signal | acfw_apply_result; increments Rejection Count. |
-| timeout (in-progress→blocked, stale past `ACFW_INPROGRESS_TIMEOUT_HOURS`, default 8h) | orchestrator at root | Synthesizes a `transition: blocked` with the note `timeout >=Nh — stale dispatch`. |
+| timeout (in-progress→blocked, stale past `ACFW_INPROGRESS_TIMEOUT_HOURS`, default 8h) | **orchestrator** at root, no agent | `apply-transition.sh` with the note `timeout >=Nh — stale dispatch`. |
 
-**The orchestrator is the only writer of `.backlog/` files.** Specialists' worktree-side commits contain code only. task-engineer transitions run one at a time at root and change no code.
+**The orchestrator is the only writer of `.backlog/` files.** Workers' worktree-side commits contain code only. Bookkeeping transitions run one at a time at root, dispatch no agent and change no code.
 
-### Specialist Agent Assignment
+### Worker selection
 
-Read the `assigned_agent` field from the task metadata:
-- `go-engineer`: Go backend tasks
-- `python-engineer`: Python backend tasks
-- `react-engineer`: React frontend tasks
-- `nextjs-engineer`: Next.js tasks
-- etc.
+A task's `Assigned Agent` names its role. Resolve it the way the workflow does (**Role routing**
+above):
 
-If no specialist is assigned, use task-engineer for guidance.
+1. `.claude/agents/<role>.md` exists: spawn that agent (`subagent_type: <role>`). An installed agent
+   wins over a role skill of the same name.
+2. Otherwise spawn `whippet` (`subagent_type: whippet`; the default subagent when `whippet` is not
+   installed). When `.claude/skills/<role>/SKILL.md` exists, start the prompt with the ROLE SKILL
+   line: load that skill first, with the Skill tool, else Read the file.
+3. No role at all (empty or `none`): spawn `whippet` with no ROLE SKILL line.
+
+Every implementation prompt carries the GOAL line. Never route a task to task-engineer: it decomposes
+scope into tasks and does not implement them. A role that names neither an agent nor a role skill is
+the doctor's `unknown-agent` FATAL, which this loop refuses on at its integrity gate; fix it with
+`/whip-add-skills` or by reassigning the task.
 
 ---
 
@@ -1164,8 +1200,9 @@ fi
 LP="${CLAUDE_PLUGIN_ROOT}/skills/integrate-lpcas/bin/integrate-lpcas.sh"
 for task_file in ${SORTED_QUEUE[@]+"${SORTED_QUEUE[@]}"}; do
   OUT=$(bash "$LP" "$task_file"); rc=$?
-  # rc 7: OUT carries `worktree:`, `assigned_agent:`, and a `conflicted_files:` block. Dispatch that
-  # agent into that worktree as a conflict resolver (see below), then resume the SAME attempt:
+  # rc 7: OUT carries `worktree:`, `assigned_agent:`, and a `conflicted_files:` block. Dispatch the
+  # worker that role resolves to into that worktree as a conflict resolver (see below), then resume
+  # the SAME attempt:
   [ $rc -eq 7 ] && { bash "$LP" --post-resolver "$task_file"; rc=$?; }
 done
 ```
@@ -1185,7 +1222,7 @@ Only exit 6 consumes the rejection budget. A conflict (7) or a mechanism fault (
 
 ### Resolver dispatch (exit 7 only)
 
-The integration worktree printed on the `worktree:` line is a **detached** checkout of the live trunk tip, mid-cherry-pick. Dispatch the task's `assigned_agent` into it via the Task tool with exactly this contract:
+The integration worktree printed on the `worktree:` line is a **detached** checkout of the live trunk tip, mid-cherry-pick. Resolve the `assigned_agent:` role (the task's own role when that line is empty) as in **Worker selection** above: the installed agent of that name, else `whippet` told to load the role skill. Dispatch it into the worktree with the Agent tool, under exactly this contract:
 
 - **Allowed**: edit the conflicted files in place, then `git -C <worktree> add <file>` for each. Preserve **both** intents (the task's change and what is already on trunk).
 - **Forbidden**: `git cherry-pick --continue` / `--commit` / `--abort` / `--quit` (the integrator owns the commit); `git reset`, `checkout`/`switch` to another commit, `rebase`, deleting the worktree; editing anything under `.backlog/` or `.acfwhip/`.
@@ -1333,24 +1370,24 @@ Process in order: blocker → critical → high → medium/low
 
 | From | To | Decided by |
 |------|----|------------|
-| N/A | pending | task-engineer |
-| pending | in-progress | orchestrator, when it dispatches the specialist |
-| in-progress | completed | specialist agent (`transition: completed`) |
-| in-progress | blocked | specialist agent (`transition: blocked`) or the timeout |
+| N/A | pending | task-engineer (`/task`) |
+| pending | in-progress | orchestrator, when it dispatches the worker |
+| in-progress | completed | the task's worker (`transition: completed`) |
+| in-progress | blocked | the task's worker (`transition: blocked`) or the timeout |
 | completed | in-review | orchestrator, when it dispatches the quality-reviewer |
-| in-review | accepted | quality-reviewer (`transition: accepted`) |
+| in-review | accepted | quality-reviewer (`transition: accepted`); in the workflow also the child harness's own `quality-reviewer` stage when it accepted the exact reported commit (`escalation.reviewSkipped`) |
 | in-review | rejected | quality-reviewer (`transition: rejected`) |
-| rejected | pending | task-engineer (retry) |
-| rejected | blocked | task-engineer (≥3 retries) |
-| blocked | pending | task-engineer (resolved) |
+| rejected | pending | orchestrator (retry, below the rejection cap) |
+| rejected | blocked | orchestrator (at the rejection cap, default 3) |
+| blocked | pending | orchestrator (dependencies satisfied, below both caps) |
 
-**Specialists and quality-reviewer decide; they never move the file.** They report through the `ACFW-RESULT` marker, and the orchestrator makes the move and writes the transition log at root, as the **Agent Type Selection** table above describes.
+**Workers and quality-reviewer decide; they never move the file.** They report through the `ACFW-RESULT` marker, and the orchestrator makes the move and writes the transition log at root, as the **Agent Type Selection** table above describes.
 
 ---
 
 ## Quality Gate Protocol
 
-Every specialist agent **must** run the quality gates before it reports `transition: completed`:
+Every worker **must** run the quality gates before it reports `transition: completed`:
 
 ```bash
 # Example: Go quality gates
@@ -1399,13 +1436,13 @@ A correct run:
 ✓ Rejected: 0 tasks
 ✓ Blocked: 0 tasks
 
-⚡ Processing transitions...
-✓ TodoWrite: 5 start transitions
+⚡ Transitions due (iteration 1):
+   start  feature-001 … feature-005  pending → in-progress
 
 🚀 Spawning agents (parallel)...
 → Agent 1: go-engineer for feature-001
 → Agent 2: go-engineer for feature-002
-→ Agent 3: react-engineer for feature-003
+→ Agent 3: whippet (role skill react-engineer) for feature-003
 → Agent 4: go-engineer for feature-004
 → Agent 5: go-engineer for feature-005
 
@@ -1429,8 +1466,8 @@ A correct run:
 ✓ Rejected: 0 tasks
 ✓ Blocked: 0 tasks
 
-⚡ Processing transitions...
-✓ TodoWrite: 2 review transitions
+⚡ Transitions due (iteration 2):
+   review  feature-001, feature-002  completed → in-review
 
 🚀 Spawning agents...
 → Agent 1: quality-reviewer for feature-001
@@ -1453,8 +1490,8 @@ A correct run:
 ✓ Rejected: 0 tasks
 ✓ Blocked: 0 tasks
 
-⚡ Processing transitions...
-✓ TodoWrite: 3 review transitions
+⚡ Transitions due (iteration 3):
+   review  feature-003, feature-004, feature-005  completed → in-review
 
 🚀 Spawning agents...
 → Agent 1: quality-reviewer for feature-003
@@ -1499,12 +1536,12 @@ A correct run:
 **Workflow Violations**:
 - Tasks stuck in in-review (quality-reviewer didn't terminate)
 - Circular dependencies
-- Missing assigned agents
+- A role that names neither an installed agent nor a role skill (the doctor's `unknown-agent` FATAL; run `/whip-add-skills` or reassign the task)
 
 **Quality Gate Failures**:
 - Auto-fix applied
-- Specialist retries (max 10)
-- Specialist reports blocked after 10 failed attempts
+- The worker retries (max 10)
+- The worker reports blocked after 10 failed attempts
 
 **User Intervention Needed**:
 - No progress for 3 iterations

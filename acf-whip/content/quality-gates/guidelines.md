@@ -1,7 +1,7 @@
 # Guidelines for Creating Custom Quality Gates
 
 acf-whip ships gates docs for Go, Python, Node.js and Next.js. For any other stack (`--backend=rust`,
-say), `/whip-add-agents` writes a starter `docs/development/quality-gates-<stack>.md` from a template
+say), `/whip-add-skills` writes a starter `docs/development/quality-gates-<stack>.md` from a template
 of its own. This guide covers what a complete gates doc needs, whether you are filling out that
 starter or starting from [template.md](template.md).
 
@@ -12,7 +12,7 @@ starter or starting from [template.md](template.md).
 3. **Set thresholds**: coverage minimums, and performance targets if you need them
 4. **Configure automation**: pre-commit hooks and CI
 5. **Document bypasses**: every way to skip a check, each one banned
-6. **Integrate with ACF**: point the agents at the doc
+6. **Integrate with ACF**: point the role skills and the quality-reviewer at the doc
 
 ## Step 1: Identify Core Tools
 
@@ -294,18 +294,19 @@ const result = someCode();
 
 ## Step 6: Integrate with ACF
 
-### Reference in Agent Files
+### Reference in Role Skills
 
-Point each specialist's agent file at its gates doc, and give it a pre-completion checklist:
+Point each role skill at its gates doc, and give it a pre-completion checklist. A specialist agent the
+project still runs (`.claude/agents/[stack]-engineer.md`) takes the same section.
 
 ```markdown
-# .claude/agents/[stack]-engineer.md
+# .claude/skills/[stack]-engineer/SKILL.md
 
 ## Quality Gates
 
 **MANDATORY**: All code must pass quality gates before completion.
 
-See [Quality Gates - [Stack]](../../docs/acf/quality-gates-[stack].md)
+See `docs/development/quality-gates-[stack].md`.
 
 ### Pre-completion Checklist
 

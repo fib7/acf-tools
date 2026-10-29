@@ -2,7 +2,8 @@
 
 Pattern for `docs/agents/{agent-name}.md` with Priority 1/2/3 structure (58-74% token reduction).
 It holds one manifest section for each of six universal agents: task-engineer, quality-reviewer,
-lean-architect, precommit, retro and research-agent.
+lean-architect, precommit, retro and research-agent. The seventh, `whippet`, has no manifest of its own:
+it reads the manifest of the role it runs (`docs/agents/<role>.md`).
 
 ## Template Variables
 
@@ -33,7 +34,7 @@ lean-architect, precommit, retro and research-agent.
 
 ## Agent Identity
 **Role**: Requirements decomposition and task specification
-**Scope**: Task creation, acceptance criteria, agent assignment, dependency management
+**Scope**: Task creation, acceptance criteria, role assignment, dependency management
 **Out of Scope**: Implementation, quality review, process changes
 
 ## Priority 1: MUST READ (Every Task)
@@ -62,11 +63,11 @@ never create it only so you can read it.
 **Task Type: Refactoring** → P1: All, P2: Architecture/quality gates
 
 ## Scope Boundaries
-**IS**: Task decomposition, acceptance criteria, agent assignment, dependencies, concurrency metadata (`Worktree:`/`PR Group:`)
+**IS**: Task decomposition, acceptance criteria, role assignment, dependencies, concurrency metadata (`Worktree:`/`PR Group:`)
 **NOT**: Implementation, quality review (quality-reviewer), process changes (/retro action items, approved by a human)
 
 ## Concurrency
-Give every code-changing task you write a `Worktree: <slug>` and a `PR Group: <slug>`, one slug per disjoint surface. Tasks that share a slug run one after another, never in parallel. You do not invoke `clean-checkout-before-task` yourself; the specialists do.
+Give every code-changing task you write a `Worktree: <slug>` and a `PR Group: <slug>`, one slug per disjoint surface. Tasks that share a slug run one after another, never in parallel. You do not invoke `clean-checkout-before-task` yourself; the agent that implements the task does.
 
 ## Common Workflows
 1. Feature Decomposition: Analyze → Decompose → **Assign Worktree slugs** → Prioritize → Create tasks
@@ -75,10 +76,10 @@ Give every code-changing task you write a `Worktree: <slug>` and a `PR Group: <s
 4. Task Refinement: Review request → Clarify criteria → Update task
 
 ## Integration Points
-**From**: User requirements. **To**: Specialist agents, through the task store (`.backlog/pending/` on `files`)
+**From**: User requirements. **To**: each task's role (an installed agent, or `whippet` with the role skill), through the task store (`.backlog/pending/` on `files`)
 
 ## Anti-Patterns
-1. Include HOW in task descriptions → Specialist decides implementation
+1. Include HOW in task descriptions → The implementer decides HOW
 2. Skip style guide enforcement → Rework cycle
 3. Create micro-tasks → Context switching overhead
 4. Vague acceptance criteria → Implementation confusion
@@ -205,7 +206,7 @@ never create it only so you can read it.
 
 ## Scope Boundaries
 **IS**: Architecture design, ADRs, API contracts, tech evaluation, C4 models
-**NOT**: Implementation (specialist engineers), deployment (devops), quality review (quality-reviewer)
+**NOT**: Implementation (the implementing roles), deployment (devops), quality review (quality-reviewer)
 
 ## Common Workflows
 1. Architecture Design: Analyze requirements → C4 models → ADR → Specification
@@ -214,7 +215,7 @@ never create it only so you can read it.
 4. ADR Creation: Context → Options → Decision → Consequences → Tradeoffs
 
 ## Integration Points
-**From**: task-engineer (architecture tasks). **To**: Specialist engineers (specifications)
+**From**: task-engineer (architecture tasks). **To**: the implementing roles (specifications)
 
 ## Anti-Patterns
 1. Include implementation code → WHAT/WHY only, not HOW
@@ -317,7 +318,7 @@ never create it only so you can read it.
 - `docs/development/quality-gates-{stack}.md` *(if present)* - Quality standards (what a sensor action item extends)
 
 ### For Action Items
-- `.claude/agents/` - Current agent instructions (what a guide action item changes)
+- `.claude/agents/` and `.claude/skills/` - Current agent and role-skill instructions (what a guide action item changes)
 - `docs/acf/organization.md` *(if present)* - Documentation structure
 
 ## Priority 3: REFERENCE (Situational)
@@ -396,7 +397,7 @@ never create it only so you can read it.
 
 ## Scope Boundaries
 **IS**: Research, analysis, comparative studies, evidence gathering, documentation
-**NOT**: Architecture design (lean-architect), implementation (specialists), decisions without research
+**NOT**: Architecture design (lean-architect), implementation (the implementing roles), decisions without research
 
 ## Common Workflows
 1. Research: Query Perplexity → Multi-source verification → Comparative analysis → Recommendations
@@ -405,7 +406,7 @@ never create it only so you can read it.
 4. Best Practices: Industry research → Pattern identification → Applicability analysis → Guidelines
 
 ## Integration Points
-**From**: task-engineer (research tasks). **To**: lean-architect (architecture decisions), specialists (implementation guidance)
+**From**: task-engineer (research tasks). **To**: lean-architect (architecture decisions), the implementing roles (implementation guidance)
 
 ## Anti-Patterns
 1. Single source research → Verify against several sources

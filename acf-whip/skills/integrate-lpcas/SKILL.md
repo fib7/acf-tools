@@ -1,6 +1,6 @@
 ---
 name: integrate-lpcas
-description: LP-CAS integrator. Lands one accepted task's single-parent candidate on the live trunk by cherry-picking it, co-committing an in-tree ledger marker, gating the union tree, and CAS-updating trunk. A task counts as integrated when its marker is in the live-trunk tree, never because of a markdown field. Only /go's orchestrator invokes it; specialists never do.
+description: LP-CAS integrator. Lands one accepted task's single-parent candidate on the live trunk by cherry-picking it, co-committing an in-tree ledger marker, gating the union tree, and CAS-updating trunk. A task counts as integrated when its marker is in the live-trunk tree, never because of a markdown field. Only /go's orchestrator invokes it; the agents that implement tasks never do.
 ---
 
 # integrate-lpcas: Ledger-In-Tree Compare-And-Swap integrator (acf-whip 3.0.0)
@@ -75,8 +75,10 @@ spends the quality reject budget (#13).
 
 ## Resolver protocol
 On exit 7 the integration worktree is left mid-cherry-pick, and stdout also carries `worktree:`,
-`assigned_agent:` and `conflicted_files:` lines. The caller dispatches the task's assigned agent into
-that worktree to resolve the conflict markers and `git add` the files. The agent does **not** run
+`assigned_agent:` and `conflicted_files:` lines. `assigned_agent:` carries the task's role. The caller
+resolves it the way `/go` dispatches any task (the installed agent of that name, otherwise `whippet`
+told to load the role skill) and sends that resolver into the worktree to resolve the conflict
+markers and `git add` the files. The agent does **not** run
 `cherry-pick --continue`; the integrator owns the commit. The caller then re-invokes with
 `--post-resolver`. Any path still unmerged ends as `mechanism conflict-unresolved`. Otherwise the
 resolved tree goes through the same sanity → gate → CAS-land path.

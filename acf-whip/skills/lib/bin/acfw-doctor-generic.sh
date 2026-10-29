@@ -62,11 +62,22 @@ fi
 # at the root by design, and integrate-lpcas strips docs/cycles/ from every candidate, so no landing
 # can overwrite it). Same awk program as doctor.sh; KEEP IN SYNC.
 ndirty=$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null | awk 'substr($0,1,2)!="??" { p=substr($0,4); sub(/^"/,"",p); if (substr(p,1,9)!=".backlog/" && substr(p,1,12)!="docs/cycles/") n++ } END{print n+0}')
-[ "${ndirty:-0}" -gt 0 ] && emit WARN dirty-trunk-root "(repo)" "$ndirty tracked file(s) modified/staged at the trunk root outside .backlog/ and docs/cycles/ — a specialist may have escaped its worktree; commit or stash before the next integration resyncs the paths it lands"
+[ "${ndirty:-0}" -gt 0 ] && emit WARN dirty-trunk-root "(repo)" "$ndirty tracked file(s) modified/staged at the trunk root outside .backlog/ and docs/cycles/ — a worker may have escaped its worktree; commit or stash before the next integration resyncs the paths it lands"
 HEAD_BR=$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD 2>/dev/null || true)
 if [ -n "$HEAD_BR" ] && git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/remotes/origin/$HEAD_BR" >/dev/null 2>&1; then
   nahead=$(git -C "$REPO_ROOT" rev-list --count "refs/remotes/origin/$HEAD_BR..HEAD" 2>/dev/null || echo 0)
   [ "${nahead:-0}" -gt 0 ] && emit WARN trunk-unpushed "(repo)" "local $HEAD_BR is $nahead commit(s) ahead of origin/$HEAD_BR — acf-whip never pushes; push when ready"
+fi
+
+# ---- WARN: agent roster (3.7.0) ----
+# whippet runs every task whose role is a skill rather than an installed agent. Without it those tasks
+# still run, on the runtime's default subagent, so this advises and gates nothing. Said only for a
+# project that has an agents directory at all, so a repo that never ran /whip-init stays quiet.
+# workflow-architect authored per-task harnesses until 3.7.0; nothing dispatches it any more.
+# KEEP IN SYNC with doctor.sh (the two batteries share these finding codes).
+if [ -d "$REPO_ROOT/.claude/agents" ]; then
+  [ -f "$REPO_ROOT/.claude/agents/whippet.md" ] || emit WARN worker-not-installed "(repo)" "no .claude/agents/whippet.md — a task whose role is a skill runs on the default subagent; run /whip-init to install the whippet worker"
+  [ -f "$REPO_ROOT/.claude/agents/workflow-architect.md" ] && emit WARN unused-agent "(repo)" ".claude/agents/workflow-architect.md is no longer used (acf-whip 3.7.0 runs the shipped harness without an architect) — delete it: git rm .claude/agents/workflow-architect.md"
 fi
 
 # Does this backend answer hasCleanCheckoutToken in every state? The dispatcher resolves it from the
@@ -94,8 +105,9 @@ while IFS='|' read -r stem folder id status agent rc bc hasTok isCode hasBranch 
   if [ -z "$id" ] || [ -z "$status" ]; then
     emit "$sev_struct" unparseable-frontmatter "$stem" "missing ID and/or Status field"
   fi
-  if [ -n "$agent" ] && [ "$agent" != "none" ] && [ ! -f "$REPO_ROOT/.claude/agents/$agent.md" ]; then
-    emit "$sev_struct" unknown-agent "$stem" "Assigned Agent '$agent' has no .claude/agents/$agent.md — create it or run /whip-add-agents, or reassign the task"
+  # A role is valid when it names an installed agent OR a project role skill (3.7.0).
+  if [ -n "$agent" ] && [ "$agent" != "none" ] && [ ! -f "$REPO_ROOT/.claude/agents/$agent.md" ] && [ ! -f "$REPO_ROOT/.claude/skills/$agent/SKILL.md" ]; then
+    emit "$sev_struct" unknown-agent "$stem" "Assigned Agent '$agent' names no installed agent (.claude/agents/$agent.md) and no role skill (.claude/skills/$agent/SKILL.md) — run /whip-add-skills to create the skill, or reassign the task"
   fi
   if [ "$rc" -lt 0 ] 2>/dev/null || [ "$rc" -gt 5 ] 2>/dev/null; then
     emit WARN rejection-count-out-of-range "$stem" "Rejection Count $rc out of [0,5] (repair via the adapter's doctor --fix)"

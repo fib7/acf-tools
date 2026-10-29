@@ -48,7 +48,7 @@ An unrecognized bd status maps to the folder `unknown`. The task is kept, never
 silently dropped.
 
 **Fields.** Priority ↔ bd int (`blocker`=0, `critical`=1, `high`=2, `medium`=3,
-`low`=4; unknown → 2). Assigned agent ↔ bd assignee. Title ↔ bd title. The whole
+`low`=4; unknown → 2). Assigned Agent (the task's role) ↔ bd assignee. Title ↔ bd title. The whole
 task-document markdown ↔ bd description. Everything bd has no native column for
 goes in issue **metadata** (never `bd:`/`_`-prefixed):
 
@@ -116,7 +116,7 @@ defaulted to Dolt since v0.50.0.
 Every `bd` invocation serializes against every other one in the same repo.
 
 The contract ([`../CONTRACT.md`](../CONTRACT.md)) serializes *state transitions*,
-but parallel specialists invoke `read --materialize`, `log-event` and `comment`
+but parallel task workers invoke `read --materialize`, `log-event` and `comment`
 **concurrently**: `/go` dispatches them with `parallel()`, and each one's
 `clean-checkout.sh` records its token through the store.
 

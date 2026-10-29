@@ -8,7 +8,7 @@ allowed-tools:
 
 # /clean-checkout-before-task
 
-Concurrency primitive for ACF specialist agents. Every implementer and reviewer runs it before any edit, commit, or state move.
+Concurrency primitive for the agents that work on acf-whip tasks. Every implementer and reviewer runs it before any edit, commit, or state move.
 
 **All the logic lives in one script**,
 `${CLAUDE_PLUGIN_ROOT}/skills/clean-checkout-before-task/bin/clean-checkout.sh`, with its lock
@@ -46,7 +46,7 @@ mutual exclusion. There is no lock file, daemon or scheduler.
 5. Check the worktree is on `worktree/<slug>` (any other branch → exit 3).
 6. Make sure the per-slug fork-base ref exists, backfilling it with `merge-base` for a worktree
    created before 3.0.0. Nothing is rebased, snapshotted or re-aligned (LP-CAS, 3.0.0). The branch
-   holds the specialist's commits on top of the fork base, and `integrate-lpcas` applies that change
+   holds the task's commits on top of the fork base, and `integrate-lpcas` applies that change
    to the **live** trunk at integration time. Before 3.0.0 the branch was rebased onto a cached
    `refs/acfw/trunk-snapshot`, and on a rewritten trunk that snapshot stopped advancing and froze
    every worktree's base. The snapshot and the rebase are both gone.
@@ -69,7 +69,7 @@ It is safe to re-run. Targets that already exist are skipped, and a missing mani
 
 | Caller | When |
 |---|---|
-| Implementer specialist | Step 0, before reading task implementation requirements |
+| Implementer (the task's installed agent, or `whippet` with its role skill) | Step 0, before reading task implementation requirements. Once per attempt: the script is not reentrant, so a subagent never runs it again in the same worktree |
 | quality-reviewer | Before moving the task to `.backlog/in-review/` (idempotent: re-logs a fresh token) |
 | task-engineer | **Never.** It works only on `.backlog/` at the repo root on trunk. |
 | research-agent, lean-architect, retro, precommit | Only if the task mutates code outside `docs/`. |

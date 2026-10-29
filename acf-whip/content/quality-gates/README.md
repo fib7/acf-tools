@@ -1,8 +1,8 @@
 # Quality Gates
 
 One document per stack, listing the commands a task's code must pass before review. `/whip-init` and
-`/whip-add-agents` copy the matching one into a project as `docs/development/quality-gates-<stack>.md`.
-Specialists work to it. The quality-reviewer checks their evidence against it.
+`/whip-add-skills` copy the matching one into a project as `docs/development/quality-gates-<stack>.md`.
+Each task's implementer works to it. The quality-reviewer checks their evidence against it.
 
 ## Zero Bypass Tolerance
 
@@ -27,7 +27,7 @@ Three layers catch a bypass:
 
 ## Which Doc a Project Gets
 
-`/whip-init` and `/whip-add-agents` both ask [detect-stack.sh](detect-stack.sh), so the two skills
+`/whip-init` and `/whip-add-skills` both ask [detect-stack.sh](detect-stack.sh), so the two skills
 never disagree. It runs from the project root and prints two values for the backend. `gate_stack`
 names the pre-commit config to install (`.pre-commit-config-<gate_stack>.yaml`) and the destination,
 `docs/development/quality-gates-<gate_stack>.md`. `gates_doc` names the source file in this directory.
@@ -49,7 +49,7 @@ gates. When the backend is Node.js too, both are the same file.
 
 `--backend=<stack>` and `--frontend=<stack>` override detection for that slot, so a skill's flags pick
 the gates. A stack with no shipped doc (`--backend=rust`) gets an empty `gate_stack`, and
-`/whip-add-agents` writes its doc from a template instead.
+`/whip-add-skills` writes its doc from a template instead.
 
 ## Sections Every Stack Doc Has
 
@@ -128,16 +128,21 @@ Riskier code gets a higher bar. Each stack doc sets its own numbers.
 
 ## Where acf-whip Checks the Gates
 
-- **Review**: the quality-reviewer rejects a task unless its evidence carries the complete output of
-  every gate command, each exiting 0. When the multi-lens review panel runs (`args.escalateReview`,
-  off by default), its first stage reruns the gates in the task's worktree before any lens reads the
-  diff.
+- **Inside the task's harness**: `/go`'s per-task harness runs the gates in the task's worktree, at
+  most twice with a fix after each failure, before a fresh quality-reviewer reads the diff. When the
+  project sets `ACFW_GATE_CMD`, the gate stage runs exactly that command; when it passed and the
+  reviewer accepts that same commit, and the review panel is off, `/go` skips its separate review
+  (3.7.0). Without a configured gate the stage picks the checks itself, and the separate review runs.
+- **Review**: otherwise the quality-reviewer rejects a task unless its evidence carries the complete
+  output of every gate command, each exiting 0. When the multi-lens review panel runs
+  (`args.escalateReview`, off by default), its first stage reruns the gates in the task's worktree
+  before any lens reads the diff.
 - **Commits**: the `.pre-commit-config.yaml` that `/whip-init` installs runs the fast gates on every
   commit, once `pre-commit install` has been run.
 - **Parallel runs**: `/go` reviews every task on its own, so running tasks side by side relaxes no
   gate.
-- **Specialists**: each one works from the gates doc for its own stack, so a React specialist in a
-  Python repo runs the Node.js gates.
+- **Roles**: each role skill (or installed specialist agent) points at the gates doc for its own
+  stack, so a react-engineer task in a Python repo runs the Node.js gates.
 
 ## References
 

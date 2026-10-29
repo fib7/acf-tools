@@ -7,7 +7,7 @@ by default lands accepted work on your local trunk. `/retro` closes the cycle an
 went wrong, looks for the root cause. A risky goal gets a written plan first, and nothing is built
 until you approve it.
 
-It also enforces a task-writing style and generates the specialist agents your stack needs. It is
+It also enforces a task-writing style and writes the role skills your stack needs. It is
 the backlog engine of **ACF (Agentic Continuous Flow)**, in which humans govern agent swarms and the
 agents write the code. It needs no other ACF plugin.
 
@@ -174,10 +174,36 @@ Full guide: [`spec-tools/README.md`](spec-tools/README.md); protocol:
 ### Continuous execution
 
 `/go` loops until every task in its scope is accepted or blocked. Each iteration processes every
-state transition and runs independent tasks in parallel, one specialist per worktree slug. A task
+state transition and runs independent tasks in parallel, one worker per worktree slug. A task
 waits for its dependencies: a same-slug dependency must be accepted, a cross-slug one integrated.
-Accepted work is integrated into your local trunk, and a specialist resolves any conflict. You are
-not needed until the work is done or the loop stops making progress.
+Accepted work is integrated into your local trunk, and the task's own role resolves any conflict. You
+are not needed until the work is done or the loop stops making progress.
+
+### Roles: one worker, a skill per kind of work (3.7.0)
+
+A task's `Assigned Agent` field names its **role**. Until 3.7.0 every role was a specialist agent
+(`go-engineer`, `react-engineer`), and each one carried its own copy of the process rules. Now one
+generic worker, **`whippet`**, carries the process, and each kind of work brings a **role skill**,
+`.claude/skills/<role>/SKILL.md`, that the worker loads when a task needs it. Role skills keep the
+old agent names, so existing tasks and filters such as `/go frontend tasks only` keep working, and the
+field keeps its name on every task store.
+
+`/go` decides what runs a task from its role:
+
+1. The role names an **installed agent** (`.claude/agents/<role>.md`): that agent runs the task, as
+   before 3.7.0. An agent wins over a role skill of the same name, so a project with specialist agents
+   keeps running them until it migrates.
+2. Otherwise **`whippet`** runs it, and loads the role skill first when there is one. If `whippet` is
+   not installed, the runtime's default subagent runs the task with the same instructions, and
+   `/whip-doctor` warns (`worker-not-installed`).
+
+Every dispatch also carries the goal: when a task names a plan (`docs/cycles/<ID>/plan.md (D2)`), the
+worker reads the plan's goal and those deliverables before it starts. `whippet` is the only writer in
+its worktree. It hands a subagent only read-only work that would flood its context: a wide sweep,
+independent research, a second read of a risky diff.
+
+To move a project's specialist agents to role skills, run `/whip-add-skills --migrate` (see
+[/whip-add-skills](#whip-add-skills---role-skill--manifest-generator)).
 
 ### Scope: a bare `/go` runs your tasks (3.2.3, 3.4.0)
 
@@ -224,27 +250,46 @@ pushes or calls `gh`. Left unpinned, `/go` decides the mode on each run by readi
 bookkeeping commits, use a non-files task store (below). Details: `skills/go/SKILL.md` §
 Integration mode.
 
-### Per-task child workflows (3.2.0)
+### Per-task child workflows (3.2.0; one shipped harness per kind since 3.7.0)
 
-Each dispatched task runs as its **own nested workflow**, not a single `agent()` call. A
-**workflow-architect** agent writes the harness for that task by filling four marked regions of a
-locked, byte-diffed skeleton (`skills/lib/child-skeleton.js.tmpl`), and a 20-check validator rejects
-a defective harness *before* any child agent starts.
+Each dispatched task runs as its **own nested workflow**, not a single `agent()` call. Once per run,
+`/go`'s bootstrap scaffolds one harness per kind (implementation, non-code work, review, conflict
+resolution) from the shipped skeleton (`skills/lib/child-skeleton.js.tmpl`) into
+`.acfwhip/run/child/_default/`, and every task of that kind runs it with its own arguments. From 3.2.0
+to 3.6.x a workflow-architect agent wrote a harness for each task and a validator checked it. That
+cost two agents per task and, most of the time, produced the default anyway, so 3.7.0 removed both.
 
-The default harness is shallow on purpose: checkout, implement, a bounded gate loop, an adversarial
-review of the diff, verify. It keeps the three things a script gives you that one strong agent
-cannot: an advance condition the script checks against a schema instead of taking an agent's word
-for it, a reviewer who reads the diff with fresh context, and a stage ledger that survives the
-script throwing.
+The implementation harness runs checkout, implement, a bounded gate loop, an adversarial review of the
+diff by a fresh `quality-reviewer`, and verify. It keeps the three things a script gives you that one
+strong agent cannot: an advance condition the script checks against a schema instead of taking an
+agent's word for it, a reviewer who reads the diff with fresh context, and a stage ledger that
+survives the script throwing. A re-dispatched task replays the stages its ledger proves done without
+spending an agent on them. A harness that throws hands its task to single-agent dispatch, after `/go`
+commits the work it left in the worktree as WIP.
 
-- **Escalation is best effort.** The runtime caps the number of agents per run, so `/go` steps down
+- **One review per accepted diff, when a gate is configured (3.7.0).** When the project sets
+  `ACFW_GATE_CMD`, the harness's gate stage runs exactly that command. If that gate passed on a commit,
+  the harness's `quality-reviewer` (it must be installed) accepted that same commit, the harness returns
+  it, and the task's clean-checkout token is observed, `/go` accepts the task without paying for a
+  second review. With no configured gate, a fix after the review, a commit by the verify stage, the
+  review panel, legacy dispatch or a non-code task, the separate review runs as before.
+- **Best effort.** The runtime caps the number of agents per run, so `/go` steps down
   FULL → LEAN → DIRECT → CLOSE as the budget runs out, falling back to unchanged 3.1.0 single-agent
-  dispatch at the lower levels. The report says which level you got (`escalation{}`,
-  `agentsUsed`/`agentCap`).
+  dispatch at the lower levels. The report does not name the level: `escalation.fellBack` counts the
+  units that dropped to single-agent dispatch, and `agentsUsed`/`agentCap` shows how close the run came
+  to the cap.
 - **Tunable**: `escalate` (default on; set it false to go back to 3.1.0 dispatch, and try this first
   if a run looks hung), `escalateReview` (default **off**; it turns on the multi-lens review panel,
-  the one escalation that can reject work that would otherwise ship), `maxAmend`, `agentBudget`,
-  `agentCap`, `shellModel`.
+  the one stage that can reject work that would otherwise ship), `agentBudget`, `agentCap`,
+  `shellModel`.
+
+What the run report says about it:
+
+| Field | Meaning |
+|---|---|
+| `escalation` | `enabled`, `reviewEnabled`, `childRuns` (harnesses that finished), `fellBack` (units that ran single-agent), `stagesReplayed`, `reviewSkipped` (tasks accepted on the harness's own review), `faults` (what each failed harness threw) |
+| `roles` | `worker` (`whippet`), `workerInstalled`, and how many installed `agents` and role `skills` the run could resolve a role to |
+| `agentsUsed`, `agentCap` | agents this run spent, and the ceiling |
 
 ### Workflow-native orchestration (2.0.0)
 
@@ -293,12 +338,15 @@ Agents run on the model their job needs:
 | Shell runners that run a fixed command and copy its output (scan, writers, integrate, doctor) | a cheap model (`ACFW_MODEL_SHELL`, default `haiku`) |
 | `/task` planners, the judge, the critic | the session model, unless `ACFW_MODEL_JUDGE` pins one |
 | `/task` task-document authors | the session model, unless `ACFW_MODEL_AUTHOR` pins one |
-| Specialists and reviewers | the `model:` the project declared in `.claude/agents/<name>.md` |
-| The architect and the conflict resolver | always the session model |
+| Task workers and reviewers | the `model:` in the frontmatter of the agent that runs them (`.claude/agents/<name>.md`; `whippet` ships with `sonnet`) |
+| The conflict resolver | the resolving agent's declared `model:`, else the session model |
 
 Pin the tiers once per repo (`ACFW_MODEL_SHELL`, `_JUDGE`, `_AUTHOR`) in the config file your repo
 already has, as under Integration above: `.backlog/.acfw-config` on the files store,
-`.acfwhip/config` on the others. Every run reports `models` and `agentsByTier`.
+`.acfwhip/config` on the others. Every run reports `models` and `agentsByTier`, whose tiers are
+`shell`, `specialist` (task workers), `review`, `resolver`, `child` and `untiered`. Since 3.7.0 there
+is no `architect` tier, and only an agent's frontmatter declares its model: a body line that starts
+with `model:` no longer counts.
 
 ### Pluggable task stores (3.1.0)
 
@@ -342,8 +390,8 @@ To accept an adapter for your own backend, run
 ### Worktree env hydration
 
 A committed `.worktreeinclude` manifest lists the git-ignored files (`.env`, `node_modules`,
-`.venv`, local config) to copy or symlink into each fresh `.worktree/<slug>`, so a specialist can
-run the full dev and test setup. Nothing outside the list is touched. Every entry must be
+`.venv`, local config) to copy or symlink into each fresh `.worktree/<slug>`, so the task's worker
+can run the full dev and test setup. Nothing outside the list is touched. Every entry must be
 git-ignored, and a tracked path is an error. A secret-shaped path (`.env*`, `*.pem`, `*.key`,
 `id_*`, `credentials*`, `*.p12`) is never symlinked: a link entry for one becomes a copy with group
 and other permissions removed.
@@ -365,24 +413,28 @@ there.
 Every task must follow `docs/acf/style/task-descriptions.md`:
 
 - binary, testable statements ("API validates token", not "improve validation")
-- what and why, never how: the specialist decides the implementation
+- what and why, never how: the implementer decides the implementation
 - code snippets of 2-3 lines at most, signatures only, never implementations
 - none of the banned words (comprehensive, robust, elegant, enhance, optimize and others)
 
 `/task` checks every task against the guide and revises any that fail before it writes them. The
 rules are summarized under [Task Description Style Guide](#task-description-style-guide).
 
-### Agent and manifest generator
+### Role skill and manifest generator
 
-`/whip-add-agents` creates the specialist agents your project is missing:
+`/whip-add-skills` writes the role skills your project is missing:
 
 - **Reads the repository**: detects the tech stack and assesses its complexity.
-- **Writes two files per agent**: `.claude/agents/{agent}.md` with the agent's core instructions,
-  and `docs/agents/{agent}.md`, a manifest that ranks the docs the agent should read (Priority
-  1/2/3).
+- **Writes two files per role**: `.claude/skills/{role}/SKILL.md` with the role's domain, scope and
+  quality gates (`user-invocable: false`, so it stays out of your `/` menu), and
+  `docs/agents/{role}.md`, a manifest that ranks the docs to read (Priority 1/2/3).
 - **Writes a quality-gate doc** for the stack if there is none.
 - **Updates** `.backlog/README.md`, and `CLAUDE.md` if the project has one.
-- **Takes flags over detection**: `--backend=go --frontend=react`.
+- **Takes flags over detection**: `--backend=go --frontend=react`. A bare `devops` adds the devops role,
+  which no detected stack produces.
+- **Migrates**: `--migrate` turns the project's specialist agents into role skills of the same name.
+
+`/whip-add-agents` still answers for one release, and points you at `/whip-add-skills`.
 
 ### SessionStart hook and installed docs (3.3.0)
 
@@ -404,22 +456,22 @@ that.
 
 `/whip-init` adds a **Pure Delegation Architecture** section to `CLAUDE.md`, and creates a minimal
 `CLAUDE.md` first if the project has none. The rule it states: the general-purpose agent never
-modifies code. It decomposes, coordinates and enforces gates; specialists implement. The section
-also carries an up-to-date matrix of your agents and a 5-step delegation protocol. It mentions a
-pre-tool-use hook that validates who edits code, which is not implemented yet, and claims a 3x+
-speedup from running specialists in parallel, which nothing in the plugin measures.
+modifies code. It decomposes, coordinates and enforces gates; each task's role implements. The
+section also carries a **Role skills** table (the specialist agent matrix before 3.7.0) and a 5-step
+delegation protocol. It claims a 3x+ speedup from running tasks in parallel, which nothing in the
+plugin measures.
 
-The matrix looks like this:
+The table looks like this:
 
-| Domain | Agent | Responsibilities |
-|--------|-------|------------------|
-| Core | task-engineer | Task decomposition (WHAT/WHY only) |
+| Domain | Role | Responsibilities |
+|--------|------|------------------|
 | Backend | go-engineer | Go implementation |
 | Infrastructure | devops | Docker, K8s, CI/CD, monitoring |
+| Any | whippet | Work no role fits |
 
 ### docs/README.md as a documentation index
 
-When `/whip-init` and `/whip-add-agents` build agent manifests, they read `docs/README.md`, if you
+When `/whip-init` and `/whip-add-skills` build agent manifests, they read `docs/README.md`, if you
 have one, to find your documentation. Without it they scan the standard directories
 (`docs/architecture/`, `docs/operations/`, and so on). An index lets them find docs outside those
 directories, and lets you decide what is listed and what comes first. It needs no special format.
@@ -441,18 +493,27 @@ A starting point is in `content/templates/docs-readme-template.md`.
 ### Gap analysis on re-init
 
 Run `/whip-init` again on a project that already has acf-whip and it reports what is missing
-(universal agents, manifests, core docs, quality gates, CLAUDE.md sections) with a fix for each. It
-never overwrites an existing file. Example output:
+(universal agents, role skills, manifests, core docs, quality gates, CLAUDE.md sections) with a fix
+for each, and names an installed `workflow-architect` agent that nothing runs any more. It never
+overwrites an existing file. Example output:
 ```
 ⚠️  Gap Analysis: Missing ACF Artifacts
 
 🤖 Missing Universal Agents:
-   - devops
+   - whippet
    → Fix: Re-run /whip-init or manually generate
+
+🧩 Missing Role Skills:
+   - devops
+   → Fix: Re-run /whip-init --with-specialists or run /whip-add-skills
 
 📚 Missing Agent Manifests:
    - task-engineer.md, devops.md
    → Manifests provide 58-74% token reduction
+
+🗑️  Unused Agents:
+   - workflow-architect
+   → Fix: git rm .claude/agents/workflow-architect.md
 
 ✅ No gaps detected - ACF Whip fully integrated
 ```
@@ -528,12 +589,15 @@ does none of that.
 - Detects the tech stack (Go, Python, Node.js, React, Next.js, K8s, Docker, CI/CD and others) and
   the infrastructure (Docker, Kubernetes, GitHub Actions, monitoring)
 - Creates the `.backlog/` structure, 9 state folders (on the `files` store)
-- **Generates 7 universal agents** into `.claude/agents/`, customized from patterns, plus `devops`
-  when it finds infrastructure and you accept it
+- **Generates 7 universal agents** into `.claude/agents/`, customized from patterns, among them
+  `whippet`, the worker `/go` runs a task on
+- Writes a `devops` **role skill** when it finds infrastructure and you accept it; with
+  `--with-specialists`, also the role skills for the detected stack
+- Offers to delete an installed `workflow-architect` agent, which nothing runs since 3.7.0
 - Configures quality gates (`.pre-commit-config.yaml`)
 - Generates `.backlog/README.md`
 - **Builds agent manifests** from your existing `docs/` (Priority 1/2/3 references)
-- **Adds delegation rules and an agent matrix to `CLAUDE.md`**, creating the file if needed
+- **Adds delegation rules and a Role skills table to `CLAUDE.md`**, creating the file if needed
 - **On a re-run**, reports missing artifacts and overwrites nothing
 
 **Output**:
@@ -549,10 +613,13 @@ does none of that.
    ✓ docs/acf/backlog/workflow.md
    ✓ .backlog/README.md
 
-👥 Universal Agents Generated (customized for your stack): (6-7)
+👥 Universal Agents Generated (customized for your stack): (7)
    ✓ task-engineer (with {stack}-specific examples)
    ✓ quality-reviewer (with {stack} quality gates)
    ✓ lean-architect, retro, precommit, research-agent
+   ✓ whippet (the task worker)
+
+🧩 Role Skills Written:
    ✓ devops (optional, if infrastructure detected)
 
 📊 Agent Manifests Generated:
@@ -563,35 +630,38 @@ does none of that.
 
 📋 CLAUDE.md Enhanced (if exists):
    ✓ Pure Delegation Architecture section
-   ✓ Agent matrix (6-7 agents)
+   ✓ Role skills table
    ✓ Enforcement: General agent CANNOT modify code
 
-Next Steps: Run /whip-add-agents
+Next Steps: Run /whip-add-skills
 ```
 
-### 2. Generate Specialist Agents
+### 2. Write Role Skills
 
 ```bash
 # Auto-detect tech stack
-/whip-add-agents
+/whip-add-skills
 
 # OR specify explicitly
-/whip-add-agents --backend=go --frontend=react
+/whip-add-skills --backend=go --frontend=react
+
+# Already have specialist agents from an earlier release? Convert them
+/whip-add-skills --migrate
 ```
 
 **What it does**:
-- Reads the repository structure and finds the specialist agents you are missing
-- Creates `.claude/agents/{agent}.md` (implementation) and `docs/agents/{agent}.md` (manifest with
-  Priority 1/2/3 docs) for each
+- Reads the repository structure and finds the role skills you are missing
+- Creates `.claude/skills/{role}/SKILL.md` (the role's domain, scope and gates) and
+  `docs/agents/{role}.md` (manifest with Priority 1/2/3 docs) for each
 - Generates quality gate docs if you have none
-- Adds the new agents to `.backlog/README.md`
+- Adds the new roles to `.backlog/README.md`
 
 **Output**:
 ```
-✅ Created 3 specialist agents + manifests
+✅ Created 3 role skills + manifests
 
 📋 go-engineer
-   - Implementation: .claude/agents/go-engineer.md
+   - Skill: .claude/skills/go-engineer/SKILL.md
    - Manifest: docs/agents/go-engineer.md
    - Quality Gates: docs/development/quality-gates-go.md
 
@@ -600,6 +670,10 @@ Next Steps: Run /whip-add-agents
 
 Next Steps: Run /task to decompose work
 ```
+
+You need no role skill to start. `whippet` is a role too, so with only the universal agents installed
+`/task` can assign it, and `/whip` stops asking for setup once the task store exists and `whippet`
+(or any specialist agent) is installed.
 
 ### 3. Decompose Scope Into Tasks
 
@@ -690,9 +764,10 @@ cycle to close: use `/retro --force <task>...`.
 ## Commands Reference
 
 Ten commands you type: `/whip`, `/task`, `/go`, `/retro`, `/research`, `/whip-init`,
-`/whip-add-agents`, `/whip-doctor`, `/whip-focus`, `/whip-move`. Two more skills,
+`/whip-add-skills`, `/whip-doctor`, `/whip-focus`, `/whip-move`. Two more skills,
 `clean-checkout-before-task` and `integrate-lpcas`, are invoked by agents and `/go`, never by you,
-and `whip-go` / `whip-task` are the workflow engines behind `/go` and `/task`.
+and `whip-go` / `whip-task` are the workflow engines behind `/go` and `/task`. `/whip-add-agents`
+remains for one release as a pointer to `/whip-add-skills`.
 
 ### /whip - Where you are, and the one command to run next
 
@@ -750,7 +825,9 @@ task exists, and your `/go` focus is set to the cycle's unfinished tasks. Free t
 **Behavior**:
 1. Reads the style guide (required)
 2. Does light research, only to understand the scope (Perplexity, Context7, Figma)
-3. Decomposes into atomic tasks (WHAT/WHY only)
+3. Decomposes into atomic tasks (WHAT/WHY only), each assigned a role the project has: an installed
+   agent or a role skill (`whippet` itself only when no role fits). With no role at all it stops
+   before writing anything and tells you to run `/whip-init`
 4. Checks each task against the style guide
 5. Spawns task-engineer agents in parallel
 6. Exits without starting any of the work
@@ -820,8 +897,10 @@ less than you asked for. The run report echoes `scopeFilter`, `scopedTo` and `sc
 **State Transitions Processed**:
 - `rejected` → `pending` (retry if <3 attempts, block if ≥3)
 - `blocked` → `pending` (dependencies resolved)
-- `pending` → `in-progress` (specialist agents start)
-- `completed` → `in-review` → `accepted|rejected` (quality-reviewer)
+- `pending` → `in-progress` (each task's worker starts: the installed agent its role names, else
+  `whippet` with the role skill)
+- `completed` → `in-review` → `accepted|rejected` (quality-reviewer; no second review when a
+  configured gate passed and the harness's own reviewer accepted that exact commit)
 - `in-progress` → `blocked` (stale dispatch; default 8h, set `ACFW_INPROGRESS_TIMEOUT_HOURS` to change)
 
 **Output**: progress while it runs, then a run report
@@ -891,10 +970,12 @@ commit stay atomic. Run `/whip-doctor` after.
 ```
 
 **Checks** (FATAL / REPAIRABLE / WARN): status-vs-folder mismatch, missing/empty worktree slug on a
-code task, unknown Assigned Agent, duplicate IDs, dangling/cyclic dependencies, cross-slug dependent
-dispatched before integration, worktree on the wrong branch, detached HEAD; missing worktree slug
-derivable from the id, out-of-range Rejection Count, dup-folder, orphaned worktree; missing
-clean-checkout token, lingering in-review, stale in-progress, cross-slug glob overlap.
+code task, an Assigned Agent that names no installed agent and no role skill (`unknown-agent`),
+duplicate IDs, dangling/cyclic dependencies, cross-slug dependent dispatched before integration,
+worktree on the wrong branch, detached HEAD; missing worktree slug derivable from the id, out-of-range
+Rejection Count, dup-folder, orphaned worktree; missing clean-checkout token, lingering in-review,
+stale in-progress, cross-slug glob overlap, no `whippet` worker installed (`worker-not-installed`), an
+unused `workflow-architect` agent (`unused-agent`).
 
 **Output**: `SEVERITY|CODE|TASK_ID|DETAIL` lines + a `SUMMARY|fatal=N|repairable=N|warn=N|ok=…`
 line; exit 0 iff no FATAL. Runs automatically as a `/go` startup gate and per-iteration recheck.
@@ -982,7 +1063,7 @@ task
 **Usage**:
 ```bash
 /whip-init
-/whip-init --with-specialists   # also generate specialist agents for the detected stack
+/whip-init --with-specialists   # also write role skills for the detected stack
 ```
 
 **Behavior**:
@@ -993,7 +1074,9 @@ task
 5. Installs quality gate config (`.pre-commit-config.yaml`), with a top-level exclude that keeps
    every hook out of `docs/cycles/`, `docs/acf/`, `.backlog/` and `.acfwhip/`
 6. **Generates the 7 universal agents** from patterns into `.claude/agents/`, customized for the
-   project, plus `devops` if you accept it
+   project, `whippet` among them, and writes a `devops` role skill if you accept it. It offers to
+   delete an installed `workflow-architect` agent, which nothing runs since 3.7.0. With
+   `--with-specialists` it also writes the role skills for the detected stack
 7. Generates agent manifests in `docs/agents/` (Priority 1/2/3 structure)
 8. Installs the core docs the SessionStart hook would, and generates `.backlog/README.md`
 9. Adds its sections to `CLAUDE.md`, creating a minimal one if there is none, and names `/whip` as
@@ -1006,18 +1089,27 @@ task
 
 ---
 
-### /whip-add-agents - Agent + Manifest Generator
+### /whip-add-skills - Role Skill + Manifest Generator
 
-**Purpose**: create the specialist agents a project is missing
+**Purpose**: write the role skills a project is missing, or convert its specialist agents into role
+skills
 
 **Usage**:
 ```bash
 # Auto-detect
-/whip-add-agents
+/whip-add-skills
 
 # User-specified (PRIORITY)
-/whip-add-agents --backend=go --frontend=nextjs
-/whip-add-agents --backend=python --data=dagster --infrastructure=k8s
+/whip-add-skills --backend=go --frontend=nextjs
+/whip-add-skills --backend=python --data=dagster --infrastructure=k8s
+
+# Add the devops role, which no detected stack produces
+/whip-add-skills devops
+
+# Convert specialist agents into role skills
+/whip-add-skills --migrate --dry-run     # preview
+/whip-add-skills --migrate               # every *-engineer and devops agent
+/whip-add-skills --migrate go-engineer   # only these
 ```
 
 **Behavior**:
@@ -1026,19 +1118,20 @@ task
    - Scans the directory structure
    - Detects tech stack indicators
    - Reads CLAUDE.md for mentions
-   - Checks existing agents, so none is duplicated
+   - Checks existing role skills and agents, so none is duplicated
    - Assesses complexity (LOC, polyglot, microservices)
 3. **Studies existing conventions**:
-   - Reads existing agent implementations and manifests
+   - Reads existing role skills, agents and manifests
    - Extracts their patterns (structure, sections, formats)
-4. **Generates agent files**:
-   - **Implementation**: `.claude/agents/{agent}.md` (short, core instructions)
-   - **Manifest**: `docs/agents/{agent}.md` (Priority 1/2/3 docs, navigation guidance, 5-10
+4. **Generates role files**, from the templates in `content/skill-patterns/`:
+   - **Skill**: `.claude/skills/{role}/SKILL.md` (frontmatter `name`, `description`,
+     `user-invocable: false`; the role's domain, scope and quality gates)
+   - **Manifest**: `docs/agents/{role}.md` (Priority 1/2/3 docs, navigation guidance, 5-10
      anti-patterns)
 5. **Generates quality gates**: `docs/development/quality-gates-{stack}.md` (if missing)
 6. **Updates configuration**:
-   - Adds the new agents to `.backlog/README.md`
-   - Updates the agent assignments in `CLAUDE.md`, if the project has one
+   - Adds the new roles to `.backlog/README.md`
+   - Updates the Role skills table in `CLAUDE.md`, if the project has one
    - Installs pre-commit hooks (if missing)
 
 **Tech stack detection**:
@@ -1046,28 +1139,47 @@ task
   express/fastify → nodejs-engineer
 - **Frontend**: `package.json` + next → nextjs-engineer, + react → react-engineer
 - **Data**: Dagster or Airflow → data-engineer
-- **Infrastructure**: `k8s/` → k8s-engineer, `docker-compose.yml` → docker-engineer, `terraform/` →
-  terraform-engineer
+- **Infrastructure**: `k8s/`, `docker-compose.yml` or `terraform/` → infrastructure-engineer (one role,
+  whatever the platform)
 
-**Output**: agent implementations, manifests, quality gates and updated config
+**Migration** (`--migrate`): runs `skills/whip-add-skills/bin/migrate-agents.sh`. With no names it
+converts the agents named like acf-whip specialists (`*-engineer`, `devops`) and reports any other
+agent without touching it, since it may serve the project outside acf-whip; name an agent to convert
+it anyway. It never converts an agent file git does not track, because converting deletes it. The
+skill always shows you a `--dry-run` first. Each converted agent `.claude/agents/<name>.md` becomes `.claude/skills/<name>/SKILL.md`: frontmatter `name`,
+`description` and `user-invocable: false` (an agent's `model`, `color` and `tools` do not carry
+over), the body verbatim, and a comment saying where it came from. The agent file is deleted, and
+nothing is committed: review both changes and commit them yourself. The name stays the same, so every
+task's `Assigned Agent` keeps resolving. It never converts acf-whip's own agents (task-engineer,
+quality-reviewer, lean-architect, precommit, retro, research-agent, whippet) or `workflow-architect`,
+and it never overwrites an existing skill; that agent is then left in place for you to merge by hand.
+It prints one line per agent, `MIGRATED|<name>|<path>` or `SKIPPED|<name>|<reason>`, then
+`MIGRATE|migrated=N|skipped=M`.
+
+**Output**: role skills, manifests, quality gates and updated config; or, with `--migrate`, the
+converted skills
+
+`/whip-add-agents`, the 3.6.x name, is a stub for one release that points here.
 
 ---
 
 ## Universal Agents
 
-`/whip-init` generates seven universal agents in every project, plus `devops` when it detects
-infrastructure and you accept it. They are **generated** from patterns, not copied, and customized
-with:
+`/whip-init` generates seven universal agents in every project. They are **generated** from patterns,
+not copied, and customized with:
 - stack-specific examples (Go/Python/Node.js syntax)
 - the gate tools in your `.pre-commit-config.yaml`
 - the coverage thresholds you chose at initialization
 - your priority system (3-level, or 5-level SLA-based)
-- a matrix of the agents the project has
+- the roles the project has
 - the infrastructure it detected (Docker, K8s, CI/CD, monitoring)
+
+`devops` was an optional agent until 3.7.0. It is now a role skill, `.claude/skills/devops/SKILL.md`,
+written when `/whip-init` detects infrastructure and you accept it.
 
 ### task-engineer
 - **Role**: Task decomposition (WHAT/WHY only, no HOW)
-- **Authority**: Create tasks, set priorities, assign agents
+- **Authority**: Create tasks, set priorities, assign roles
 - **Prohibition**: writes no implementation code
 - **Style**: Enforces `task-descriptions.md` style guide
 
@@ -1099,18 +1211,25 @@ with:
 - **Authority**: Run research and write reports in `docs/research/`
 - **Tools**: Perplexity for every query (required)
 
-### workflow-architect
-- **Role**: Writes the per-task child-workflow harness for each `/go` unit: fills the four marked
-  regions of the locked skeleton, then stops
-- **Prohibition**: Does not implement the task
-- **Model**: none pinned; `/go` runs it on the session model
+### whippet
+- **Role**: The task worker. `/go` runs every task whose role is not an installed agent on it
+- **Authority**: Owns one task end to end: reads it, and the plan's goal and deliverables when the
+  task names a plan; loads the role skill the dispatch names, and another skill only when its
+  description matches the work; implements, runs the gates, commits code on the task's worktree branch
+- **Prohibition**: The only writer in its worktree. It spawns subagents only for read-only work that
+  would flood its context, and never moves the task file
+- **Model**: `sonnet`, pinned in its frontmatter; `/go` honours whatever the installed file declares
+- **Manifest**: none; the role skill's manifest serves the task
 
-### devops (optional, infrastructure-aware)
+The workflow-architect agent that `/whip-init` installed until 3.7.0 is gone. `/go` never runs it, and
+`/whip-doctor` reports a leftover copy as `unused-agent`.
+
+### devops (role skill, infrastructure-aware)
 - **Role**: Infrastructure, CI/CD, and deployment operations
 - **Authority**: Configure Docker/K8s, set up monitoring and CI/CD pipelines, troubleshoot
 - **Created when**: Docker, Kubernetes, or a CI/CD platform is detected (you can skip it)
 - **Customization**: Generated with detected orchestration (docker-compose/kubernetes), CI tool (github-actions/gitlab-ci), monitoring stack (prometheus-grafana/datadog), cloud provider (gke/eks/aks)
-- **Prohibition**: Cannot design K8s manifests (delegates to k8s-engineer if exists)
+- **Prohibition**: Cannot design K8s manifests (delegates to the infrastructure-engineer role, or an installed k8s agent, when one exists)
 - **Manifest**: built from what it finds in `docs/operations/` (Priority 1/2/3 docs)
 
 ---
@@ -1119,9 +1238,9 @@ with:
 
 ### Purpose
 
-A manifest (`docs/agents/{agent}.md`) tells an agent which docs to read first, so it reads the few
-that matter for a task instead of everything. The patterns cite a **58-74% token reduction**;
-nothing in the plugin measures it.
+A manifest (`docs/agents/{name}.md`) tells an agent, or `whippet` working under a role skill of that
+name, which docs to read first, so it reads the few that matter for a task instead of everything. The
+patterns cite a **58-74% token reduction**; nothing in the plugin measures it.
 
 ### Structure
 
@@ -1224,7 +1343,7 @@ moves them down or up.
   one fix round after each failure, then sends the diff to a fresh reviewer. Fix causes; never
   weaken or delete a test. None of this needs you.
 - **Rejected in review**: the task goes back to pending with its rejection counted. The third
-  rejection blocks it, and a task its own specialist blocks a third time stays blocked (`/go` args
+  rejection blocks it, and a task its own worker blocks a third time stays blocked (`/go` args
   `maxReject` / `maxBlock`, default 3). The counters are lifetime counters on every store.
 - **Blocked at the cap**: this is parked work, and it does need you. In a planned cycle `/whip`
   shows a card with the exact reply. `/whip-move <task> pending` buys exactly one more attempt; the
@@ -1261,7 +1380,8 @@ The full guide is `docs/acf/style/task-descriptions.md`. The rules in short:
 
 ### Golden Rule
 
-If a specialist agent can read your task and say **"I know WHAT to build and WHY"**, you've succeeded.
+If the implementer (`whippet` with the role skill, or the installed agent the role names) can read
+your task and say **"I know WHAT to build and WHY"**, you've succeeded.
 
 If they say **"I just need to copy-paste this code"**, you've failed.
 
@@ -1313,7 +1433,7 @@ def main():
 ```
 
 `.backlog/README.md` is created once by `/whip-init` and never rewritten wholesale afterwards: not
-by the SessionStart hook, and not by `/whip-add-agents`, which updates only its agent-roster line in
+by the SessionStart hook, and not by `/whip-add-skills`, which updates only its roster line in
 place. Your gate commands, coverage thresholds and evidence rules are yours, and they survive every
 re-run.
 
@@ -1326,13 +1446,13 @@ re-run.
 | `.acfwhip/integrated/` | LP-CAS: one ledger marker per integrated task | committed, in the same commit as the change |
 | `.acfwhip/adapters/` | you: drop-in store adapters and spec-tool drivers | committed |
 | `.acfwhip/spec-tools/<name>` | `/whip --tools add`, or you | committed; the commit is the team's consent to send plans where it says |
-| `.acfwhip/run/` | run state: the focus, locks, cycle run state, autopilot state, spec-tool results, workbench state | gitignored |
+| `.acfwhip/run/` | run state: the focus, locks, cycle run state, autopilot state, spec-tool results, workbench state, `/go`'s per-run child harnesses and their stage ledgers (`child/`) | gitignored |
 | `.worktree/<slug>/`, branches `worktree/<slug>` | `/go` | gitignored; reaped after integration |
 | `docs/cycles/YYYYMMDD-<slug>/` | `plan.md`: you (drafted by `/whip`, or copied on import); `record.md`: only `acfw-cycle`; `retro.md`: `/retro` | untracked until approval, then `docs(plan): ...` commits by `acfw-cycle` |
 | `docs/acf/lessons/<slug>.md` | `/retro` (at most 3 per retro, no frontmatter, one `**Rule**:` line) | committed by `acfw-cycle close` or `note`; after a plan-less retro you commit them; you retire one with `git rm` |
 | `docs/retrospectives/YYYYMMDD-<slug>.md` | `/retro --force [<task>...]` (no plan) | you commit it |
 | `docs/acf/style/`, `docs/acf/backlog/` | SessionStart hook | you commit them; unedited copies refresh themselves |
-| `.claude/agents/`, `docs/agents/`, `.backlog/README.md`, a `CLAUDE.md` section | `/whip-init`, `/whip-add-agents` | you commit them |
+| `.claude/agents/`, `.claude/skills/<role>/`, `docs/agents/`, `.backlog/README.md`, a `CLAUDE.md` section | `/whip-init`, `/whip-add-skills` (`--migrate` deletes the agent files it converts) | you commit them |
 | `.gitignore`, `.pre-commit-config.yaml`, `.prettierignore`, `.markdownlintignore` entries | `/whip-init` (keeps formatters out of `docs/cycles/`, whose bytes approval hashes, and out of `docs/acf/`, `.backlog/` and `.acfwhip/`) | you commit them |
 
 `/go` never pushes. What leaves your machine: task state, to a `multica` server or to Linear when
@@ -1348,8 +1468,8 @@ you use those stores, and plan text, to the host a committed spec-tool declarati
 # 1. Initialize
 /whip-init
 
-# 2. Generate Go backend agent
-/whip-add-agents --backend=go
+# 2. Write the Go backend role skill
+/whip-add-skills --backend=go
 
 # 3. Decompose scope
 /task "Implement REST API for user management with CRUD operations"
@@ -1371,8 +1491,8 @@ you use those stores, and plan text, to the host a committed spec-tool declarati
 ### Example 2: Full-Stack Feature
 
 ```bash
-# 1. Generate both backend and frontend agents
-/whip-add-agents --backend=go --frontend=react
+# 1. Write both backend and frontend role skills
+/whip-add-skills --backend=go --frontend=react
 
 # 2. Decompose full-stack scope
 /task "Add user profile page with avatar upload. Figma: https://figma.com/design/ABC/App?node-id=1-2"
@@ -1459,17 +1579,31 @@ cat .backlog/blocked/*.md
 - If violations continue, run `/retro --force <task>...`: it proposes a [guide] action item for the
   task-engineer file, which you approve
 
-### Agent Generation Errors
+### Role Skill Generation Errors
 
-**Problem**: `/whip-add-agents` can't detect the tech stack
+**Problem**: `/whip-add-skills` can't detect the tech stack
 
 **Solution**:
 ```bash
 # Use explicit flags
-/whip-add-agents --backend=go --frontend=react
+/whip-add-skills --backend=go --frontend=react
 
 # Or check project structure
 ls -la  # Verify go.mod, package.json, etc. exist
+```
+
+### A Role Skill Is Ignored
+
+**Problem**: you edited `.claude/skills/go-engineer/SKILL.md`, but `go-engineer` tasks do not follow it
+
+**Cause**: `.claude/agents/go-engineer.md` still exists. An installed agent wins over a role skill of
+the same name, so `/go` runs that agent and the skill is never loaded.
+
+**Solution**:
+```bash
+/whip-add-skills --migrate --dry-run   # what would convert
+/whip-add-skills --migrate             # converts the agent, or skips it when the skill exists
+# SKIPPED|go-engineer|...already exists: merge the agent into the skill by hand, then delete the agent
 ```
 
 ---
@@ -1482,20 +1616,22 @@ ls -la  # Verify go.mod, package.json, etc. exist
 acf-whip/
 ├── .claude-plugin/
 │   └── plugin.json              # Plugin manifest
-├── skills/                      # 10 commands you type, 2 internal skills, shared lib
+├── skills/                      # 10 commands you type, 2 internal skills, the whip-add-agents stub, shared lib
 │   ├── whip/SKILL.md            # /whip: the front door of the cycle
 │   ├── task/SKILL.md            # /task, /task --plan
-│   ├── go/SKILL.md              # /go
+│   ├── go/                      # /go (SKILL.md + bin/)
 │   ├── retro/SKILL.md           # /retro
 │   ├── research/SKILL.md
 │   ├── whip-init/SKILL.md
-│   ├── whip-add-agents/SKILL.md
+│   ├── whip-add-skills/         # /whip-add-skills (SKILL.md + bin/migrate-agents.sh)
+│   ├── whip-add-agents/SKILL.md # 3.6.x name: a stub for one release, points at /whip-add-skills
 │   ├── whip-doctor/             # /whip-doctor (SKILL.md + bin/)
 │   ├── whip-focus/SKILL.md
 │   ├── whip-move/               # /whip-move (SKILL.md + bin/)
 │   ├── clean-checkout-before-task/   # internal: run by every code-mutating agent
 │   ├── integrate-lpcas/         # internal: run by /go's integrator
-│   └── lib/                     # acfw-cycle, acfw-spec, acfw-store, acfw-focus, shared shell libs
+│   └── lib/                     # acfw-cycle, acfw-spec, acfw-store, acfw-focus, shared shell libs,
+│                                #   child-skeleton.js.tmpl + acfw-child-scaffold (the per-task harness)
 ├── workflows/                   # whip-go / whip-task: the engines behind /go and /task
 ├── adapters/                    # task-store adapters (files, beads, multica, linear) + CONTRACT.md
 ├── spec-tools/                  # spec-tool protocol, README, gaptrap and dir drivers, examples
@@ -1506,6 +1642,7 @@ acf-whip/
 │       ├── session-start.py     # Installs and refreshes the docs below
 │       └── autopilot-stop.sh    # Stop hook: hands a /whip --auto run its next step
 └── content/                      # Templates and patterns
+    ├── .digests.json             # sha256 of every shipped version of each managed doc
     ├── acf/
     │   └── research-protocol.md  # Research MCP tool usage
     ├── style/
@@ -1518,27 +1655,32 @@ acf-whip/
     │   ├── plan-template.md      # a cycle's plan.md
     │   ├── record-template.md    # a cycle's record.md
     │   └── README.sample.md
-    ├── quality-gates/            # stack docs
+    ├── templates/
+    │   └── docs-readme-template.md  # a starting docs/README.md
+    ├── quality-gates/            # stack docs, template.md, guidelines.md, detect-stack.sh
     ├── pre-commit-configs/       # 3 stack configs
+    ├── skill-patterns/           # 5 role skill patterns (.claude/skills/<role>/SKILL.md)
+    │   ├── backend-skill-pattern.md
+    │   ├── frontend-skill-pattern.md
+    │   ├── data-skill-pattern.md
+    │   ├── infrastructure-skill-pattern.md
+    │   └── devops-skill-pattern.md
     └── agent-patterns/           # Agent generation patterns
-        ├── universal/            # 6 universal agent patterns
+        ├── universal/            # 7 universal agent patterns
         │   ├── task-engineer-pattern.md
         │   ├── quality-reviewer-pattern.md
         │   ├── lean-architect-pattern.md
         │   ├── precommit-pattern.md
         │   ├── retro-pattern.md
-        │   └── research-agent-pattern.md
-        ├── specialist/           # 4 specialist agent patterns
-        │   ├── backend-agent-pattern.md
-        │   ├── frontend-agent-pattern.md
-        │   ├── data-agent-pattern.md
-        │   └── infrastructure-agent-pattern.md
-        └── manifests/            # 5 manifest generation patterns
+        │   ├── research-agent-pattern.md
+        │   └── whippet-pattern.md
+        └── manifests/            # 6 manifest generation patterns
             ├── universal-manifest-pattern.md
             ├── backend-manifest-pattern.md
             ├── frontend-manifest-pattern.md
             ├── data-manifest-pattern.md
-            └── infrastructure-manifest-pattern.md
+            ├── infrastructure-manifest-pattern.md
+            └── devops-manifest-pattern.md
 ```
 
 ### Command Flow
@@ -1552,31 +1694,31 @@ User Request
     ↓
 .backlog/pending/ (tasks created; in a cycle, also record.md ## Tasks and your focus)
     ↓
-/go → Loop: Scan states → Process transitions → Spawn agents → Check completion
+/go → Loop: Scan states → Process transitions → Run each task's harness on its role → Check completion
     ↓
-quality-reviewer → Accept/Reject → Move to terminal state → LP-CAS onto local trunk
+quality-reviewer → Accept/Reject (once per diff) → Move to terminal state → LP-CAS onto local trunk
     ↓
 /whip → coverage per deliverable → NEXT /retro
     ↓
 /retro → Root causes → Lessons + action items you approve
 ```
 
-### Agent Generation Flow
+### Role Skill Generation Flow
 
 ```
-/whip-add-agents
+/whip-add-skills
     ↓
 Parse user args (priority) → Repository analysis → Study existing conventions
     ↓
-For each missing agent:
+For each missing role:
     ↓
-Generate implementation (.claude/agents/{agent}.md)
+Generate the role skill (.claude/skills/{role}/SKILL.md)
     ↓
-Generate manifest (docs/agents/{agent}.md) with Priority 1/2/3
+Generate manifest (docs/agents/{role}.md) with Priority 1/2/3
     ↓
 Generate quality gates (docs/development/quality-gates-{stack}.md)
     ↓
-Update .backlog/README.md with new agents
+Update .backlog/README.md with new roles
     ↓
 Update CLAUDE.md (if exists)
 ```
@@ -1597,15 +1739,20 @@ To contribute a pattern:
 5. Check that the template reads clearly
 6. Open a PR with the pattern and a usage example
 
-### Agent Templates
+### Role Skill Templates
 
-To add an agent pattern:
+To add a role (a kind of implementation work):
 
-1. Create `{type}-agent-pattern.md` in `content/agent-patterns/`
-2. Create `{type}-manifest-pattern.md` with Priority 1/2/3 structure
-3. Teach `/whip-add-agents` to recognize the new type
-4. Generate an agent from the pattern to test it
+1. Create `{type}-skill-pattern.md` in `content/skill-patterns/`, with frontmatter `name`,
+   `description` and `user-invocable: false`. Keep process rules out: they live in `whippet`
+2. Create `{type}-manifest-pattern.md` in `content/agent-patterns/manifests/` with Priority 1/2/3
+   structure
+3. Teach `/whip-add-skills` to recognize the new type
+4. Generate a role skill from the pattern to test it
 5. Open a PR with usage examples
+
+A new universal agent (a process agent every project gets) goes in `content/agent-patterns/universal/`
+instead, and `/whip-init` must learn to install it.
 
 ---
 
@@ -1630,4 +1777,4 @@ Documentation: https://github.com/fib7/acf-tools/tree/main/docs
 ---
 
 **Version**: see `.claude-plugin/plugin.json`; what changed in each release: `CHANGELOG.md`
-**Last Updated**: 2026-09-29
+**Last Updated**: 2026-10-29

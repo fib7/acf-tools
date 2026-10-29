@@ -93,11 +93,11 @@ const phase = () => {}
 const parallel = (thunks) => Promise.all(thunks.map((f) => Promise.resolve().then(f).catch(() => null)))
 const pipeline = async () => { throw new Error('pipeline not expected in this test') }
 
-// ---- 3.2.0: the nested child workflow ----
-// Records every invocation, THROWS ONCE for the 'fast' task (so the scout -> amend -> re-run repair
-// loop is genuinely exercised rather than merely present), and honours args.priorStages so the replay
-// path is observable. The gating that used to live in the specialist mock lives here now, because with
-// escalation on the implementation runs inside the child, not in a direct agent() call.
+// ---- the nested child workflow ----
+// Records every invocation and THROWS ONCE for the 'fast' task, so the throw -> scout -> WIP -> single-
+// agent fallback path (3.7.0: there is no architect to amend the shipped harness) runs inside the same
+// streaming wave as the slow task. The gating that used to live in the specialist mock lives here now,
+// because with the harness on the implementation runs inside the child, not in a direct agent() call.
 const architectCalls = [], validateCalls = [], workflowCalls = []
 // Per-slug scout state. `trailers` is git truth and `stages` is the ledger's claim; the reconciler
 // trusts a commit-bearing ledger entry ONLY when git confirms it with an ACFW-Stage trailer, so the
@@ -105,10 +105,10 @@ const architectCalls = [], validateCalls = [], workflowCalls = []
 const scoutState = {}
 let fastThrewOnce = false
 const workflow = async (ref, wargs) => {
-  workflowCalls.push({ scriptPath: ref && ref.scriptPath, stem: wargs.stem, round: wargs.round, priorStages: wargs.priorStages })
+  workflowCalls.push({ scriptPath: ref && ref.scriptPath, stem: wargs.stem, priorStages: wargs.priorStages })
   const stem = wargs.stem
   if (stem === 'fast' && !fastThrewOnce) {
-    // Real work LANDED before the throw — committed, with its trailer. The amended run must not redo it.
+    // Real work LANDED before the throw — committed, with its trailer — so the post-throw scout sees it.
     fastThrewOnce = true
     scoutState.sf = {
       stages: [
@@ -229,22 +229,16 @@ const iSlowReturn = idx((e) => e.kind === 'slow-specialist-return')
 // checking the 3.1.0 path and passing for the wrong reason.
 check('escalation was ENABLED (not silently disabled — the vacuous-pass guard)', !!report && report.escalation && report.escalation.enabled === true)
 check('every dispatched unit ran as a nested child workflow', workflowCalls.length >= 2)
-check('an architect authored each harness', architectCalls.length >= 2)
-check('each harness passed pre-flight before it ran', validateCalls.length >= 2)
-check('the report distinguishes authored units from fallbacks', report.escalation.authored >= 2)
+check('...the shipped default harness for its kind, never an authored one',
+  workflowCalls.every((c) => /\/\.acfwhip\/run\/child\/_default\/impl\.workflow\.js$/.test(c.scriptPath || '')))
+check('no architect or validator was ever asked for anything (3.7.0 removed both)', architectCalls.length === 0 && validateCalls.length === 0)
+check('the report counts child runs apart from fallbacks', report.escalation.childRuns >= 1 && report.escalation.fellBack >= 1)
 
-// The throw-repair loop, end to end.
+// A throwing harness, end to end: it runs once, then the task falls back inside the same wave.
 const fastRuns = workflowCalls.filter((c) => c.stem === 'fast')
-check('a harness that threw was re-run after an amend', fastRuns.length === 2)
-check('the amend architect was told it was an amend', architectCalls.some((c) => c.amend))
-check('the amended run received the pre-throw stage as ALREADY DONE (progress not lost)',
-  fastRuns.length === 2 && fastRuns[1].priorStages && fastRuns[1].priorStages.implement !== undefined)
-check('the replayed stage carries its RECORDED value, not null',
-  fastRuns.length === 2 && fastRuns[1].priorStages.implement && fastRuns[1].priorStages.implement.result
-  && fastRuns[1].priorStages.implement.result.transition === 'completed')
-check('a commit-bearing stage git could NOT confirm is dropped, so it re-runs rather than being skipped',
-  fastRuns.length === 2 && fastRuns[1].priorStages['gate-fix#0'] === undefined)
-check('the amend was counted', report.escalation.amended >= 1)
+check('a harness that threw ran ONCE (nothing amends the shipped harness)', fastRuns.length === 1)
+check('...and its fault is in the report', (report.escalation.faults || []).some((f) => f.stem === 'fast' && /reading 'passed'/.test(f.lastError)))
+check('...and the task fell back to single-agent dispatch', events.some((e) => e.kind === 'fast-specialist-return'))
 check('the agent ledger advanced (the CLOSE rung has something to read)', report.agentsUsed > 0)
 
 check('run converged (no barrier deadlock)', !!report)

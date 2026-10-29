@@ -7,9 +7,8 @@ allowed-tools:
   - Grep
   - Glob
   - Read
-  - Task
-  - TodoWrite
-  - mcp__perplexity__perplexity_search_web
+  - Agent
+  - mcp__perplexity__perplexity_search
   - mcp__context7__resolve-library-id
   - mcp__context7__get-library-docs
   - mcp__figma-dev-mode-mcp-server__get_code
@@ -168,18 +167,17 @@ research_file="docs/research/${current_date}-${filename_topic}.md"
 echo "📝 Research document: $research_file"
 ```
 
-### Step 4: Create Todo
+### Step 4: Announce the research
 
-```markdown
-TodoWrite: Single todo for research task
-- Content: "Research: {topic}"
-- Status: in_progress
-- ActiveForm: "Researching {topic}"
+Print one line before you delegate, so the user knows what is running and where it will land:
+
+```
+🔬 Researching: {topic} → {research_file}
 ```
 
 ### Step 5: Launch research-agent
 
-Delegate to research-agent with the Task tool:
+Delegate to research-agent with the Agent tool (`subagent_type: research-agent`):
 
 ```markdown
 **Task**: Conduct comprehensive research on: {topic}
@@ -239,7 +237,9 @@ After completing research, author one task document using task-engineer pattern:
 - Reference research document in Documentation field
 - Set priority based on findings (high/medium/low)
 - Include specific acceptance criteria from research
-- Assign to appropriate specialist agent
+- Set Assigned Agent to one of the project's roles: an installed agent (`.claude/agents/<role>.md`)
+  or a role skill (`.claude/skills/<role>/SKILL.md`), whichever matches the work; `whippet` when
+  none fits
 
 File it according to **Task store** above:
 - `files`: write it to `.backlog/pending/<stem>.md`.

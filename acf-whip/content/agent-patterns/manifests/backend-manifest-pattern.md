@@ -1,7 +1,10 @@
-# Backend Specialist Agent Manifest Pattern
+# Backend Role Manifest Pattern
 
-Pattern for `docs/agents/{stack}-engineer.md`, a backend specialist's manifest, with Priority 1/2/3
-structure (58-74% token reduction).
+Pattern for `docs/agents/{stack}-engineer.md`, the manifest behind the `{stack}-engineer` backend
+role, with Priority 1/2/3 structure (58-74% token reduction). The role skill
+`.claude/skills/{stack}-engineer/SKILL.md` points the `whippet` worker here. A project that still has an
+installed `.claude/agents/{stack}-engineer.md` runs that agent instead; the agent reads this same file,
+so migrating it to a skill changes nothing here.
 
 **Filling the template.** Take `{linter}`, `{formatter}`, `{type-checker}`, `{test-runner}` and `{build}`
 from the project's own scripts (`package.json` `scripts`, `Makefile`, `pyproject.toml`), and drop from
@@ -13,13 +16,16 @@ only fail the gate or skip it. Keep *(if present)* on every doc path the project
 ```markdown
 # {Language} Engineer - Agent Manifest
 
+> Read by whoever runs the `{stack}-engineer` role: the `whippet` worker once it has loaded the role
+> skill, or an installed agent of that name.
+
 > **Task-store note.** Paths written as `.backlog/…` exist only on the default `files` task-store
 > backend. On `beads`, `multica`, `linear` or a third-party adapter there is no `.backlog/` directory:
 > read task documents at the path the orchestrator gives you, and get store-wide information from
 > `acfw-store`, not the filesystem.
 
 ## Agent Identity
-**Role**: Backend implementation specialist for {language} services
+**Role**: Backend implementation for {language} services
 **Tech Focus**: {language}, {framework}, {database}, {cache}
 **Scope**: API endpoints, business logic, data persistence, service integration
 **Out of Scope**: Architecture design, frontend, infrastructure

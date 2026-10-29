@@ -1,11 +1,11 @@
 ---
 name: retro
-description: Close a planned acf-whip cycle, and learn from it when something went wrong. A clean cycle closes in one script call with zero agents. When a trigger fired (a task reworked, a task stuck, a deliverable not met), a retro agent writes the frozen analysis, at most 3 one-rule lessons, and a retro-actions cycle you approve like any plan. Works on every task store. It never creates tasks or edits agent files, and it leaves deleting a lesson to you.
+description: Close a planned acf-whip cycle, and learn from it when something went wrong. A clean cycle closes in one script call with zero agents. When a trigger fired (a task reworked, a task stuck, a deliverable not met), a retro agent writes the frozen analysis, at most 3 one-rule lessons, and a retro-actions cycle you approve like any plan. Works on every task store. It never creates tasks or edits agent files or role skills, and it leaves deleting a lesson to you.
 argument-hint: "[<cycle>] [--force] [<task>...]   (no args = the cycle waiting for its retro)"
 allowed-tools:
   - Bash
   - Read
-  - Task
+  - Agent
   - Skill
 ---
 
@@ -292,7 +292,7 @@ true
 
 ## Step 6: dispatch the retro agent
 
-Use the Task tool with `subagent_type: retro` (the agent `whip-init` generates). If the project has
+Use the Agent tool with `subagent_type: retro` (the agent `whip-init` generates). If the project has
 no retro agent, use `general-purpose`: the prompt carries everything. Fill every `<...>` and drop the
 lines for the other modes. Write `<root>` and `<B>` as absolute paths: the agent's shell has no
 `CLAUDE_PLUGIN_ROOT`. The agent's own file may be older than this prompt; the prompt wins.
@@ -330,7 +330,7 @@ the manual trigger fired, review every task listed: look for rework and for slow
 tasks, and say plainly when nothing went wrong. Then pick the fix, in this order of preference:
 1. sensor: a test, type, lint rule or ACFW_GATE_CMD step that would have caught it mechanically;
 2. guide: a sentence in a project-owned file the responsible agent reads (an agent file under
-   .claude/agents/, a quality-gates doc, CLAUDE.md);
+   .claude/agents/, a role skill under .claude/skills/, a quality-gates doc, CLAUDE.md);
 3. lesson: a one-rule note that future /task planners read;
 4. nothing: a one-off, or something a check already catches.
 If a declared spec tool flagged this root cause in the approved content (a `reviewed` row with a nogo
@@ -392,9 +392,9 @@ WRITE EXACTLY THESE, AND NOTHING ELSE
 
 HARD LIMITS
 - Do not commit, stage, stash, reset, checkout, rm or mv anything in git.
-- Edit no other file: not a task document or anything under .backlog/, not .claude/agents/, not
-  docs/acf/backlog/ or docs/acf/style/, not CLAUDE.md, not this cycle's plan.md or record.md, and
-  no lesson beyond the 3 you write.
+- Edit no other file: not a task document or anything under .backlog/, not .claude/agents/ or
+  .claude/skills/, not docs/acf/backlog/ or docs/acf/style/, not CLAUDE.md, not this cycle's plan.md
+  or record.md, and no lesson beyond the 3 you write.
 - Create and move no tasks. Action items become tasks only after a human approves their cycle.
 - Your agent file may still say you can modify agent instructions, update quality standards, or
   commit process changes. acf-whip 3.5.0 withdrew that: propose the change as an action item instead.
@@ -586,8 +586,8 @@ store it reads.
 
 - Write into the task store or `.backlog/`, or create, move or edit a task. Action items become
   tasks only through the approval card and `/task --plan`.
-- Edit an agent file, a workflow doc or a quality standard. Those are action items, and a human
-  approves them.
+- Edit an agent file, a role skill, a workflow doc or a quality standard. Those are action items, and
+  a human approves them.
 - Delete a lesson. Retiring a rule loosens a control; it is listed under `## Retire` and a human
   runs the `git rm`.
 - Commit anything outside `acfw-cycle close` and `acfw-cycle note`.

@@ -120,19 +120,19 @@ const NO_GAIN_LIMIT = 15 // iterations with no terminal gain (perpetual-retry gu
 // ============================ model routing (3.4.0) ============================
 // Agents are routed by what they DO, not by who calls them. Three tiers, three reasons:
 //
-//   * SHELL — bootstrap, scan, the single backlog writer, integrate, drain, the scout, the harness
-//     validator, the WIP snapshot, unlock. Each runs a fixed bash command and copies its stdout into
+//   * SHELL — bootstrap, scan, the single backlog writer, integrate, drain, the scout, the WIP
+//     snapshot, the token restore and probe, unlock. Each runs a fixed bash command and copies its stdout into
 //     a schema. Zero reasoning, and by far the most frequent class, so it runs on a fast/cheap model
 //     rather than inheriting the session model and paying frontier generation cost for a verbatim
 //     echo. Raising THIS tier was the suggested workaround for the truncated-snapshot failure; it is
 //     the wrong lever — bounding the payload is the fix, and this tier stays cheap because of it.
-//   * SPECIALIST / REVIEW — every agentType dispatch. These route by the `model:` frontmatter of the
-//     agent the PROJECT installed, which is where a project already says "this kind of work runs on
-//     that model". The bootstrap reads the registry and hands back the map; each call passes the
+//   * SPECIALIST / REVIEW — every agentType dispatch, the generic whippet worker included. These route
+//     by the `model:` frontmatter of the agent the PROJECT installed, which is where a project already
+//     says "this kind of work runs on that model". The bootstrap reads the registry and hands back the map; each call passes the
 //     model explicitly, so the choice lands in the run report instead of being buried in whatever
 //     the runtime happens to resolve (which is undocumented for agentType inside a workflow).
-//   * ARCHITECT / RESOLVER — not knobs. One authors executable harnesses, the other resolves real
-//     merge conflicts. Both stay on the session model deliberately.
+//   * RESOLVER — not a knob. It resolves real merge conflicts, so it stays on the session model (or
+//     the resolving agent's own declared one) deliberately.
 //
 // Resolution is env > .acfwhip/config > default, surfaced by `acfw-store info` and passed in by the
 // skill, so a team pins its cost policy once per repo instead of per invocation.
@@ -154,7 +154,7 @@ let agentModels = {}
 // on an escalated run the tiers summed to a fraction of the total while the skill told the operator
 // this field said what each tier spent. `untiered` is deliberate: a dispatch that goes through
 // neither helper shows up as a number instead of vanishing.
-const agentsByTier = { shell: 0, specialist: 0, review: 0, architect: 0, resolver: 0, child: 0, untiered: 0 }
+const agentsByTier = { shell: 0, specialist: 0, review: 0, resolver: 0, child: 0, untiered: 0 }
 // opts object -> tier. A WeakMap rather than a property on the options, because anything set there is
 // passed verbatim to agent() and an unknown key is the runtime's business, not ours.
 const tierOf = new WeakMap()
@@ -185,24 +185,36 @@ function typedOpts(o, tier) {
   return out
 }
 
-// ============================ 3.2.0: per-task authored child workflows ============================
-// Every dispatched unit runs as its OWN nested workflow — a bespoke harness a workflow-architect agent
-// fills into a locked, shipped skeleton — instead of one opaque agent() call. Everything in this block
-// is mutable or path-bearing, so it MUST stay outside <scheduler-pure>: that block is extracted and
-// eval'd in isolation by tests/phase2-scheduler.test.mjs, and a closure over these would break it.
+// ============================ per-task child harnesses ============================
+// Every dispatched unit runs as its OWN nested workflow instead of one opaque agent() call: the shipped
+// skeleton with its default body (checkout -> implement -> bounded gate loop -> adversarial diff review
+// -> verify). 3.7.0 stopped authoring a harness per task: the workflow-architect agent and its validator
+// cost two agents per unit to arrive, most of the time, at this same default, so the bootstrap now
+// scaffolds one harness per KIND per run and every unit runs it with its own args. Everything in this
+// block is mutable or path-bearing, so it MUST stay outside <scheduler-pure>: that block is extracted
+// and eval'd in isolation by tests/phase2-scheduler.test.mjs, and a closure over these would break it.
 //
-// Escalation is a POLICY, never a guarantee: the tier ladder below degrades to verbatim 3.1.0 dispatch
+// The harness is a POLICY, never a guarantee: the tier ladder below degrades to verbatim 3.1.0 dispatch
 // as the run's agent budget depletes, so a large backlog still drains instead of dying mid-run.
 let ESCALATE = (args && args.escalate) !== false                  // default ON
 const ESCALATE_REVIEW = (args && args.escalateReview) === true    // default OFF — the only SUBTRACTIVE seam
-const MAX_AMEND = (args && typeof args.maxAmend === 'number') ? args.maxAmend : 2
 const LEAN_BUDGET = 5
 const FULL_BUDGET = (args && typeof args.agentBudget === 'number') ? args.agentBudget : 8
-const SKELETON = `${pluginRoot}/skills/lib/child-skeleton.js.tmpl`
 const SCAFFOLD = `${pluginRoot}/skills/lib/bin/acfw-child-scaffold`
-const VALIDATE_BIN = `${pluginRoot}/skills/lib/bin/acfw-child-validate`
 const LEDGER_BIN = `${pluginRoot}/skills/lib/bin/acfw-child-ledger`
 const CHILD_DIR = `${trunkRoot}/.acfwhip/run/child`
+// One scaffolded harness per kind, written by the bootstrap. Per-unit state (stem, branch, ledger, the
+// verbatim seam prompt) arrives through args, so the file itself is identical for every unit of a kind.
+const DEFAULT_HARNESS_DIR = `${CHILD_DIR}/_default`
+const HARNESS_KINDS = ['impl', 'direct', 'review', 'resolve']
+// The project's quality gate (ACFW_GATE_CMD, passed through from `acfw-store info` as args.gateCmd).
+// Baked into the impl harness's gate stage, which then runs exactly this command. Only a harness whose
+// gate ran a configured command may stand in for the separate review: without one, a shell-tier agent
+// picks the checks itself, and the separate quality-reviewer is the stage that re-checks that choice.
+const GATE_CMD = (args && typeof args.gateCmd === 'string') ? args.gateCmd.trim() : ''
+// 3.7.0: the generic per-task worker. A task's role names either an installed agent (dispatched as
+// before) or a role SKILL, which this agent loads on demand. See resolveRole.
+const WORKER = 'whippet'
 // The runtime caps TOTAL agents across a workflow's lifetime, and a /go run is ONE invocation whose
 // children share the counter. There is no script-visible runtime counter, so the parent keeps its own.
 const AGENT_CAP = (args && args.agentCap) || 1000
@@ -210,9 +222,10 @@ const CAP_RESERVE = 150
 const DISPATCH_CHUNK = 512
 let agentsUsed = 0
 let REGISTRY = []
+// Project role skills: the directory names under .claude/skills/ that hold a SKILL.md (3.7.0).
+let SKILLS = []
 const registryHas = (n) => REGISTRY.indexOf(n) >= 0
-const esc = { authored: 0, amended: 0, preflight: 0, fellBack: 0, refused: 0, shallow: 0, replayed: 0, faults: [] }
-let archMissingLogged = false // announce a missing workflow-architect ONCE, not once per unit
+const esc = { childRuns: 0, fellBack: 0, replayed: 0, reviewSkipped: 0, faults: [] }
 // Every agent() in this script routes through agentC (or safeAgent, which charges its own retries) so
 // the ledger cannot drift low and let the CLOSE rung fire too late.
 async function agentC(p, o) { charge(o); return agent(p, o) }
@@ -248,7 +261,7 @@ const byPriorityThenStem = (a, b) => (prank(a.priority) - prank(b.priority)) || 
 // ============================ schemas ============================
 const BOOTSTRAP = {
   type: 'object', additionalProperties: false,
-  required: ['detached', 'lockFresh', 'doctorOk', 'doctorSummary', 'fatals', 'cpuCores', 'agents', 'scaffoldOk'],
+  required: ['detached', 'lockFresh', 'doctorOk', 'doctorSummary', 'fatals', 'cpuCores', 'agents', 'skills', 'scaffoldOk'],
   // agentModels is deliberately NOT required: a bootstrap from an older cached plugin, or a project
   // with no frontmatter models at all, must still satisfy the schema. Absent => route nothing.
   properties: {
@@ -260,7 +273,8 @@ const BOOTSTRAP = {
     cpuCores: { type: 'integer', description: 'core count from the sysctl/nproc step; 0 if it could not be determined' },
     agents: { type: 'array', items: { type: 'string' }, description: 'the project\'s INSTALLED agent names from .claude/agents/*.md, without the .md suffix' },
     agentModels: { type: 'array', items: { type: 'string' }, description: 'for each installed agent that DECLARES a model in its frontmatter, the line "<agent-name>=<model>". Agents with no model: line are omitted entirely — omission means "inherit the session model", which is not the same as any particular model.' },
-    scaffoldOk: { type: 'boolean', description: 'true if the child-workflow scaffold probe printed a skeleton' },
+    skills: { type: 'array', items: { type: 'string' }, description: 'the project\'s role SKILL names: each directory under .claude/skills/ that holds a SKILL.md' },
+    scaffoldOk: { type: 'boolean', description: 'true if all four default child harnesses were written' },
   },
 }
 const SCAN_RESULT = {
@@ -598,8 +612,8 @@ function reviewVerdict(rr) {
 
 // ============================ 3.2.0 pure helpers (child workflows) ============================
 
-// attemptKeyOf — the ledger GENERATION for one task. The SAME key across amend rounds, re-dispatches
-// and /go crashes, which is what makes progress survive them. A NEW key the moment an external review
+// attemptKeyOf — the ledger GENERATION for one task. The SAME key across re-dispatches and /go
+// crashes, which is what makes progress survive them. A NEW key the moment an external review
 // rejects: a retry harness that replayed every stage as already-done would produce nothing at all.
 function attemptKeyOf(t) { return `a${t.rejectionCount || 0}-b${t.blockCount || 0}` }
 
@@ -663,9 +677,32 @@ function chunkList(a, n) {
   return out
 }
 
-// improved — a repair round is only worth paying for if the error actually CHANGED. A blind round
-// count pays for rounds that provably accomplish nothing.
-function improved(prevErr, nextErr) { return String(prevErr || '') !== String(nextErr || '') }
+// resolveRole — what runs a task, from its role (the task store's `agent` field). 3.7.0.
+//   1. The role names an INSTALLED agent: dispatch it, exactly as before 3.7.0. That keeps every
+//      project's specialists (and its own custom agents) working, and an agent beats a skill of the
+//      same name, so a project migrates by deleting the agent file, not by renaming anything.
+//   2. Otherwise the generic worker runs it (when installed; else no agentType, the runtime's default
+//      subagent), and when the role names a project SKILL the worker is told to load it first.
+// A role that names neither is caught by the doctor's unknown-role FATAL before it is ever dispatched;
+// if one slips through, the worker still runs it with no skill rather than the runtime throwing on an
+// unknown agentType (before 3.7.0 the role went straight into agentType, unchecked).
+function resolveRole(role, registry, skills, worker) {
+  const r = (typeof role === 'string' && role && role !== 'none') ? role : ''
+  const reg = Array.isArray(registry) ? registry : []
+  const sk = Array.isArray(skills) ? skills : []
+  if (r && reg.indexOf(r) >= 0) return { agentType: r, skill: '' }
+  return { agentType: reg.indexOf(worker) >= 0 ? worker : '', skill: r && sk.indexOf(r) >= 0 ? r : '' }
+}
+
+// harnessAcceptHolds — may the parent skip its own review because the child's adversarial reviewer
+// already accepted? Only when that review saw EXACTLY the commit the child reports (an adversarial-fix
+// or a verify-stage commit after it moves HEAD, and that newer HEAD was never reviewed), and the sha is
+// a real one. Everything else reviews as before.
+function harnessAcceptHolds(hr) {
+  if (!hr || typeof hr !== 'object') return false
+  const sha = typeof hr.reviewedSha === 'string' ? hr.reviewedSha.trim() : ''
+  return hr.reviewVerdict === 'accept' && /^[0-9a-f]{7,40}$/.test(sha) && sha === String(hr.commitSha || '').trim()
+}
 
 // reconcileChildProgress — merge the scout's ledger view with git truth into the replay set.
 // EVERY disagreement resolves toward RE-RUN (informed by the RESUME clause), never toward skip:
@@ -691,7 +728,7 @@ function reconcileChildProgress(stages, trailers, git) {
     names.push(s.name)
   }
   // A trailer git can see but the ledger cannot is still DONE — the commit is the durable proof.
-  // Its recorded payload is gone, so it replays as a minimal marker and the architect is told.
+  // Its recorded payload is gone, so it replays as a minimal marker.
   for (const t of (trailers || [])) {
     if (priorStages[t] === undefined && !wtMissing) {
       priorStages[t] = { status: 'ok', result: { __fromTrailer: true } }
@@ -892,10 +929,10 @@ function applyQuarantine(snap, qset) {
 // operator override is resolved out here, where `args` is legal.
 //
 // planUnblockAndTimeout already accepted o.maxReject/o.maxBlock and the production caller already
-// passed the constants — but that is only ONE of four decision sites. The rejected->pending self-heal,
-// the needsOperator classification and the architect's attempt-history briefing each read the
-// constant directly, so binding the scheduler alone would produce an incoherent run: a task retried
-// past a lowered cap, then reported as if it had not been.
+// passed the constants — but that is only ONE of three decision sites. The rejected->pending self-heal
+// and the needsOperator classification each read the constant directly, so binding the scheduler
+// alone would produce an incoherent run: a task retried past a lowered cap, then reported as if it had
+// not been.
 const REJECT_CAP = (args && Number.isInteger(args.maxReject) && args.maxReject >= 1) ? args.maxReject : MAX_REJECT_RETRY
 const BLOCK_CAP = (args && Number.isInteger(args.maxBlock) && args.maxBlock >= 1) ? args.maxBlock : MAX_BLOCK_RETRY
 
@@ -913,10 +950,40 @@ const evidenceSink = (t, rootPath, author) => (filesStore
   ? `Write evidence-of-completion back into the ROOT task file at ${sq(rootPath)} (append to its sections)`
   : `Record evidence-of-completion in the task store — pipe your evidence text to:  bash ${sq(STORE)} comment ${sq(t.stem)} --author ${sq(author)}`)
 
+// 3.7.0: which agent runs this task, and which role skill it loads. One place, so dispatch, the child
+// harness and the conflict resolver can never disagree about a task's role.
+function roleOf(t) { return resolveRole(t && t.agent, REGISTRY, SKILLS, WORKER) }
+
+// The role skill to load, when the task's role is one. The conflict resolver gets this line alone.
+function roleSkillLine(t) {
+  const { skill } = roleOf(t)
+  return skill
+    ? `ROLE SKILL: load the \`${skill}\` skill first, with the Skill tool. If the Skill tool is unavailable, Read ${sq(`${trunkRoot}/.claude/skills/${skill}/SKILL.md`)} instead. Load another skill only when its description matches what you touch.
+`
+    : ''
+}
+
+// The resolver's role is the one the integrator reports (it prints the task's Assigned Agent), else the
+// task's own; when that role is a skill, the resolver loads it too.
+function resolverSkillLine(t, r) {
+  const { skill } = resolveRole((r && r.resolverAgent) || (t && t.agent), REGISTRY, SKILLS, WORKER)
+  return skill
+    ? `ROLE SKILL: load the \`${skill}\` skill first, with the Skill tool. If the Skill tool is unavailable, Read ${sq(`${trunkRoot}/.claude/skills/${skill}/SKILL.md`)} instead.
+`
+    : ''
+}
+
+// What a worker needs beyond the task file: the role skill to load, and the plan the task serves.
+// Shared by the code and non-code prompts, so the worker keeps the high-level goal in view either way.
+function roleLines(t) {
+  return `${roleSkillLine(t)}GOAL: if the task's Documentation field names a plan (docs/cycles/<ID>/plan.md with deliverable ids such as D2), read that plan's goal and those deliverables before you start, and judge every choice against them.`
+}
+
 function specialistPrompt(t) {
   const rootPath = taskLoc(t, 'in-progress')
   return `${ENV}
 You are the ${t.agent || 'assigned'} specialist executing one acf-whip backlog task.
+${roleLines(t)}
 ${fetchSpecStep(t)}
 STEP 0 (mandatory concurrency primitive): run
   bash ${sq(CLEAN_CHECKOUT)} ${sq(rootPath)}
@@ -1024,6 +1091,7 @@ function directPrompt(t) {
     : `record the deliverable/evidence in the task store (pipe the text to:  bash ${sq(STORE)} comment ${sq(t.stem)} --author ${sq(t.agent || 'specialist')} )`
   return `${ENV}
 You are the ${t.agent || 'assigned'} agent executing one NON-CODE acf-whip task (Worktree: none — research/docs-only, NO worktree, do NOT run clean-checkout).
+${roleLines(t)}
 ${fetchSpecStep(t)}
 Read the task at ${sq(rootPath)}, do the work, and ${workSink} (and, when the task calls for a standalone document, into its own file under the repo — e.g. docs/research/<date>-<topic>.md).
 
@@ -1073,7 +1141,7 @@ Return the structured IntegrateResult. Do NOT dispatch a resolver yourself; the 
 function resolverPrompt(t, r) {
   return `${ENV}
 You are the conflict resolver (${r.resolverAgent || t.agent || 'assigned specialist'}) for an acf-whip LP-CAS integration.
-The integration worktree at ${sq(r.resolverWorktree)} is a DETACHED checkout of the live trunk tip, mid-cherry-pick of this task's candidate, with conflicts. Your ONLY job is to resolve the conflicted files and stage them — the integrator owns the commit, gate, and land.
+${resolverSkillLine(t, r)}The integration worktree at ${sq(r.resolverWorktree)} is a DETACHED checkout of the live trunk tip, mid-cherry-pick of this task's candidate, with conflicts. Your ONLY job is to resolve the conflicted files and stage them — the integrator owns the commit, gate, and land.
 
 Conflicted files:
 ${r.resolverConflictedFiles || '(none reported)'}
@@ -1227,36 +1295,11 @@ Capture each transition call's stdout (an "ok:", "noop:" or "warn:" line) into a
   )
 }
 
-// ==================== per-task authored child workflows (3.2.0) ====================
-// runAuthoredUnit NEVER throws on the escalation path. Every exhaustion returns {via:'legacy'} and the
-// caller makes the VERBATIM 3.1.0 agent() call, whose throw maps to null in the parallel thunk exactly
-// as today. This feature can be slower than 3.1.0; it cannot be less correct.
+// ==================== per-task child harnesses ====================
+// runChildUnit NEVER throws. Every exhaustion returns {via:'legacy'} and the caller makes the VERBATIM
+// 3.1.0 agent() call, whose throw maps to null in the parallel thunk exactly as today. This feature can
+// be slower than 3.1.0; it cannot be less correct.
 
-const ARCHITECT = {
-  type: 'object', additionalProperties: false,
-  required: ['wrote', 'scriptPath', 'planKeys', 'preservedStages', 'maxAgents', 'shallow', 'summary', 'refuse', 'needsTask'],
-  properties: {
-    wrote: { type: 'boolean', description: 'true ONLY if you ran the scaffold AND wrote the four regions' },
-    scriptPath: { type: 'string', description: 'must equal the path you were given, exactly' },
-    planKeys: { type: 'array', items: { type: 'string' }, description: 'every PLANNED[].key you authored, in execution order' },
-    preservedStages: { type: 'array', items: { type: 'string' }, description: 'AMEND ONLY: the completed stage keys you were handed, copied VERBATIM. Every one must also appear in planKeys. Empty on a first authoring. Never guess, never rename.' },
-    maxAgents: { type: 'integer', description: 'worst-case agent() calls of ONE run of your script, loop iterations included' },
-    shallow: { type: 'boolean', description: 'true if you deliberately kept the default 5-stage shape because depth would be ceremony for this task' },
-    summary: { type: 'string', description: 'one line: the shape you chose and why THIS task deserves that depth' },
-    refuse: { type: 'string', enum: ['none', 'dependency-missing', 'unrepairable'] },
-    needsTask: { type: 'string', description: 'when refuse=dependency-missing: the missing prerequisite task an operator should create' },
-  },
-}
-const VALIDATE = {
-  type: 'object', additionalProperties: false,
-  required: ['ok', 'errors', 'warnings', 'stageCount', 'mutatingStages', 'parser'],
-  properties: {
-    ok: { type: 'boolean' }, parser: { type: 'string' },
-    errors: { type: 'array', items: { type: 'string' } },
-    warnings: { type: 'array', items: { type: 'string' } },
-    stageCount: { type: 'integer' }, mutatingStages: { type: 'integer' },
-  },
-}
 const SCOUT = {
   type: 'object', additionalProperties: false,
   required: ['worktree', 'worktreeExists', 'commits', 'stageTrailers', 'dirty', 'stashes', 'stages', 'note'],
@@ -1290,35 +1333,34 @@ const WIPRESULT = {
 }
 
 const childDirFor = (ctx) => `${CHILD_DIR}/${ctx.stem}/${ctx.attemptKey}/${ctx.kind}`
-const scriptPathFor = (ctx) => `${childDirFor(ctx)}/harness.workflow.js`
+// The harness a unit runs: the bootstrap's one scaffolded file for the unit's kind (3.7.0).
+const scriptPathFor = (ctx) => `${DEFAULT_HARNESS_DIR}/${ctx.kind}.workflow.js`
 
 // The child inherits the VERBATIM 3.1.x seam prompt as `BASE`, prepended to every stage — so a stage
 // agent is told exactly what a 3.1.0 specialist was told, plus the ledger discipline. Nothing is retyped.
 //
 // Applied by childCtx for kinds 'impl' and 'review' ONLY (3.4.3). From 3.2.0 until then it was defined
-// and never called, so every authored stage got the bare specialist/reviewer prompt, whose STEP 0 is
+// and never called, so every harness stage got the bare specialist/reviewer prompt, whose STEP 0 is
 // "run clean-checkout" (the specialist's is even labelled mandatory), with nothing countermanding it:
 // implement, gate-fix, and the read-only lenses runWave fans out concurrently were each told to run
 // their own checkout, and clean-checkout.sh is not reentrant — its silent `stash push -u` sweeps a
 // sibling stage's uncommitted work into the shared refs/stash. "The locked checkout stage is the ONLY
-// clean-checkout" was stated to the ARCHITECT (WORKTREE_CONTRACT_CODE); no stage prompt carried it.
+// clean-checkout" was stated to the harness AUTHOR (the pre-3.7.0 architect); no stage prompt carried it.
 //   'direct' and 'resolve' stay UNWRAPPED, byte for byte. A non-code task has no worktree and no branch,
 // so "the worktree ALREADY EXISTS / you may only ADD commits" is false there and invites a commit on the
 // trunk root that bypasses the orchestrator's single writer; a resolver sits in the integrator's
 // MID-CHERRY-PICK tree, where the integrator owns the one commit, and a commit made there anyway
-// concludes the pick behind its back (CHERRY_PICK_HEAD vanishes, and verify-resolve reports unresolved).
+// concludes the pick behind its back (HEAD moves off ORIG_HEAD, and verify-resolve reports unresolved).
 //   The locked-stage exception below is load-bearing, not politeness. BASE prefixes the locked checkout
 // and review-gate stages too, and on a first dispatch no worktree exists yet: a shell-tier agent that
 // took an unqualified "do NOT run clean-checkout" literally would drop the else-branch, report a
 // non-zero exit, and the prologue would finish 'none' (mechanism) on every attempt — a task that can
 // never start, retried forever as transient.
-//   The exception is keyed to the stage's KEY, never to what its instructions say. Keying it to "the
-// stage whose instructions spell out the checkout command" sanctioned any AUTHORED stage that did the
-// same: the validator's only guard is a literal `clean-checkout` substring, and `bash ${sq(A.cleanCheckout)}`
-// — the interpolation the locked stages use, visible in the scaffold — passes it. The key is printed
-// by the skeleton's locked rule() ("PROGRESS LEDGER for stage '<key>'"), and an authored stage cannot
-// run under a locked key: the prologue has already filled results[key], so runStage replays it in zero
-// agents, and an iteration spec's key carries a '#N' suffix.
+//   The exception is keyed to the stage's KEY, never to what its instructions say: any body stage that
+// spelled out the checkout command (`bash ${sq(A.cleanCheckout)}` is visible in the scaffold) would
+// otherwise be sanctioned too. The key is printed by the skeleton's locked rule() ("PROGRESS LEDGER for
+// stage '<key>'"), and a body stage cannot run under a locked key: the prologue has already filled
+// results[key], so runStage replays it in zero agents, and an iteration spec's key carries a '#N' suffix.
 //   Forbidding STEP 0 has a cost the old accident hid: the implement stage's STEP 0 was the second,
 // sequential token write that made a lost first one heal itself, and on an ATTACHED worktree (a
 // same-slug sibling, a re-dispatch) it was the only one. restoreCheckoutToken puts that write back
@@ -1394,227 +1436,13 @@ async function scout(ctx) {
   }
 }
 
-// The harness MENU — what a script structurally buys over one strong agent, and when each pays.
-const HARNESS_MENU = `
-  A. PARALLEL RECON (fan, read-only) — N agents each mapping a different facet, merged into one brief.
-     PAYS: unfamiliar or large surface; Touches Globs spanning more than one module; a first attempt.
-     SKIP: a single-file change; a retry where the surface is already understood — spend on G instead.
-  B. COMPETING PLANS, JUDGED — 2-3 agents read READ-ONLY and each propose an approach; one judge picks
-     or merges; ONE implementer executes the winner.
-     HARD CONSTRAINT: you may NOT run competing IMPLEMENTATIONS. Only one agent can hold this task's
-     worktree — the slug IS the branch and the branch IS the lock. Compete on PLANS, never on code.
-     PAYS: a real architectural fork; high blast radius; a retry rejected on DESIGN grounds.
-  C. TEST-FIRST SPLIT — a stage that writes tests which FAIL and encode the Acceptance Criteria, then a
-     stage that makes them pass without weakening them. SEQUENTIAL: one worktree, one writer.
-     PAYS: crisp binary criteria (this backlog mandates them); category bug; category test.
-  D. ADVERSARIAL DIFF REVIEW — a FRESH agent reads the branch diff against the Acceptance Criteria and
-     TRIES TO REJECT it; the implementer fixes; at most two rounds. IN THE DEFAULT BODY ALREADY.
-     HIGHEST ROI on this menu, for an acf-whip-specific reason: it converts EXTERNAL rejections —
-     expensive, capped, terminal at the cap — into INTERNAL ones that cost one agent and are uncapped.
-  E. LOOP-UNTIL-GATES-GREEN — a bounded loop over a schema'd {passed, failingOutput} gate stage; on
-     failure a fixer stage gets the verbatim output. IN THE DEFAULT BODY ALREADY.
-     This is the thing one agent structurally cannot do: the advance condition is an OBSERVED FIELD,
-     not a self-report. One agent conflates "I ran the gates" with "the gates passed".
-     LOOPS ARE SPECIAL — read THE ITERATION RULE below or your loop will silently freeze.
-  F. MULTI-MODAL CALL-SITE FAN (read-only) — parallel agents each using a DIFFERENT modality: exact
-     grep, symbol references, tests and fixtures, docs+config+string literals, generated code. Union
-     the results in plain JS.
-     PAYS: category refactor; renaming or moving a public symbol; broad globs. Any single modality
-     misses call sites, and a missed one either fails the gates or passes them and breaks at runtime.
-  G. DIAGNOSIS-FIRST — stage 1 writes NO code: it reads the prior review comments, the Transition Log
-     and the existing diff and states WHY this was rejected and what specifically must change. Every
-     later stage receives that diagnosis.
-  H. CHUNKED PIPELINE — independently verifiable chunks with a gate between them, so a late failure
-     does not discard early verified work (each chunk is separately ledgered and replays for free).
-     PAYS: large tasks; 6+ acceptance criteria.`
-
-function architectPrompt(ctx, budget, round, lastErr, prior) {
-  const amend = round > 0
-  const preserved = prior.names.length ? prior.names.join(', ') : '(none)'
-  const amendBlock = amend ? `
-════════════════════════ THIS IS AN AMEND (round ${round}/${MAX_AMEND}) ════════════════════════
-Your previous harness did NOT complete. The error:
-${String(lastErr || '(unknown)').slice(0, 1200)}
-
-WORK THAT IS ALREADY DONE AND MUST NOT BE REDONE:
-  completed stages ... ${preserved}
-  commits on branch . ${prior.commits.length ? prior.commits.slice(0, 12).join(' | ') : '(none)'}
-  uncommitted paths . ${prior.dirty.length ? prior.dirty.slice(0, 12).join(' ') : '(none)'}
-  ${prior.dropped.length ? `dropped (git could not confirm them; they WILL re-run): ${prior.dropped.join(', ')}` : ''}
-  ${prior.stashes.length ? `⚠ this worktree has ${prior.stashes.length} stash entry/entries — inspect before proceeding; refs/stash is SHARED across worktrees, so never blindly pop.` : ''}
-
-Every completed stage key above MUST appear in your PLANNED and in a runStage call in the body, spelled
-EXACTLY as given, and must be listed in preservedStages. The harness replays their recorded results in
-ZERO agents. Renaming or dropping one is rejected by pre-flight before a single agent spawns, because
-it would redo finished work.
-
-Fix the CAUSE of the error. Do not rewrite the harness from scratch.
-` : ''
-  return `${ENV}
-You are the WORKFLOW ARCHITECT for one acf-whip ${ctx.kindLabel}. You do NOT do the work. You COPY a
-committed skeleton, fill in four marked regions, and stop. /go then runs your file and consumes its
-return value exactly as it used to consume a single specialist agent's return value.
-
-Your product is ONE FILE. Its quality is the only thing that matters.
-${amendBlock}
-════════════════════════ WHAT YOU ARE GIVEN ════════════════════════
-  kind ................ ${ctx.kind}
-  skeleton ............ ${sq(SKELETON)}            <- READ THIS FIRST, IN FULL
-  scaffold command .... bash ${sq(SCAFFOLD)} ${sq(ctx.scriptPath)} --kind ${ctx.kind} --stem ${sq(ctx.stem)} --meta-name ${sq(ctx.metaName)} --trunk-root ${sq(trunkRoot)}
-  write your file to .. ${sq(ctx.scriptPath)}
-  task document ....... ${sq(ctx.taskPath)}${ctx.materialize ? `   (run this FIRST: ${ctx.materialize})` : ''}
-  assigned agent ...... ${ctx.agent || '(none)'}
-  worktree slug ....... ${ctx.slug}       branch: ${ctx.branch}
-  installed agentTypes  ${REGISTRY.join(', ') || '(none)'}
-      ^ the COMPLETE set your script may dispatch. There are no others. Read any of
-        ${trunkRoot}/.claude/agents/<name>.md to learn what a specialist is actually for.
-  attempt history ..... rejectionCount=${ctx.rejectionCount}/${REJECT_CAP}   blockCount=${ctx.blockCount}/${BLOCK_CAP}
-  ledger generation ... ${ctx.attemptKey}       (NEVER derive your own)
-  your ceiling ........ ${budget} agent() calls TOTAL, at most ${ctx.fanoutMax} per fan-out
-
-════════════════════════ STEP 1 — READ BEFORE YOU DESIGN ════════════════════════
-1. The skeleton. You cannot author correctly without knowing what it already does for you.
-2. The task document. Its Acceptance Criteria are your harness's TERMINATION CONDITION; its Touches
-   Globs are your surface; its Out of Scope is your boundary.
-3. **The task's Transition Log and every review comment in the document.** If rejectionCount or
-   blockCount is above zero, THIS TASK HAS ALREADY FAILED and a reviewer wrote down WHY, right there.
-   That text is the most valuable input you have. A retry harness that does not begin by consuming it
-   is negligent — there are only ${REJECT_CAP} rejections before this task is blocked permanently.
-4. The real code in ${trunkRoot} that the Touches Globs actually name — how the neighbouring code is
-   structured and how it is tested.
-5. The project's quality gates: docs/development/quality-gates-*.md plus the repo's own config
-   (Makefile, package.json scripts, pyproject.toml, .pre-commit-config.yaml, go.mod).
-   RESOLVE THE GATE COMMANDS NOW and bake the LITERAL commands into the stage prompts you write. Do not
-   make your stages rediscover them. A wrong gate command costs this task a third of its life.
-6. CLAUDE.md and docs/acf/ for conventions the implementation must obey.
-
-════════════════════════ STEP 2 — CHOOSE THE HARNESS ════════════════════════
-The scaffold's DEFAULT BODY is already a correct five-stage harness:
-    checkout -> implement -> bounded gate loop -> adversarial diff review -> verify
-Those five hold the only three mechanisms a script structurally buys over one strong agent: a
-schema-OBSERVED advance condition, a fresh-context reviewer of the diff, and a durable ledger.
-KEEPING IT — and setting shallow=true with a one-line reason — IS A CORRECT ANSWER for a config bump,
-a version bump, a single-file doc edit, or anything whose surface you already understand. Do not pad.
-Do NOT under-build a task that has already been rejected.
-
-Add from this menu when the task shape calls for it. Depth is YOUR judgement within the ceiling.
-${HARNESS_MENU}
-${ctx.rejectionCount >= 1 || ctx.blockCount >= 1 ? '\n  ⚠ MENU ITEM G IS MANDATORY FOR THIS TASK: it has already failed ' + (ctx.rejectionCount + ctx.blockCount) + ' time(s).\n' : ''}
-════════════════════════ STEP 3 — FILL EXACTLY FOUR REGIONS ════════════════════════
-Run the scaffold command FIRST. Then edit ONLY between these marker pairs. Every locked segment is
-byte-diffed against the shipped skeleton and /go REFUSES to run a file whose locked segments differ.
-
-  // <acfw-meta> ... // </acfw-meta>
-      name / description / phases. PURE LITERALS — no template literals, no interpolation, no
-      concatenation, no function calls. The runtime parses this BEFORE your code exists.
-      Write  name: '${ctx.metaName}'  exactly, as a quoted literal. It MUST contain the stem: the
-      runtime groups your child's agents under "▸ <meta.name>", and if every harness is named the same
-      a supervisor watching seven concurrent harnesses cannot tell them apart.
-
-  // <acfw-plan> ... // </acfw-plan>
-      PLANNED = [ { key, label, agentType, producesCommit, mutates, maxAgents }, ... ]  — a pure literal.
-      SHALLOW = '<one line why shallow>'  or  SHALLOW = ''
-      Keys unique, lowercase-kebab, STABLE across amendments. agentType from the installed list or ''.
-      Sum of maxAgents <= ${budget}. producesCommit:true on any stage whose agent commits.
-      mutates:true on any stage that edits files, runs git add/commit, OR RUNS THE BUILD OR TEST SUITE
-      (that writes target/, __pycache__, coverage, formatter rewrites).
-
-  // <acfw-pre> ... // </acfw-pre>
-      OPTIONAL read-only stages that must precede the checkout. Usually EMPTY.
-
-  // <acfw-body> ... // </acfw-body>
-      Your stages, and the plain-JS control flow between them.
-
-INSIDE A REGION YOU MAY WRITE:
-    await runStage(spec) · await runWave([spec, ...]) · log(...) · ordinary JS control flow
-    reads of results / WT / BASE / RESULT / LENS / GIT / A.* · assignment to the declared outputs:
-    want, finalNote, blockedReason, needsTask, deliverableFiles, lensVerdicts, resolveOk, resolveStaged
-
-YOU MAY NOT WRITE — each is checked before your file runs, and each is a hard pre-flight failure:
-  • a bare  agent(  ·  parallel(  ·  pipeline(  ·  workflow(  — everything goes through runStage/runWave.
-    workflow() in particular: nesting is ONE LEVEL ONLY and YOU ARE that level.
-  • a top-level  return   (except  return finish(...)  , allowed on an error path)
-  • Date.now() · Math.random() · argless new Date()  — the runtime throws on these.
-    Need a timestamp? Have an AGENT run  date -u +%FT%TZ  in its shell command.
-  • import / require / fs / path / process / child_process / eval — a workflow script has NO filesystem
-    and NO Node API. Agents do ALL I/O.
-  • TypeScript of any kind: type annotations, interfaces, generics, \`as\`, enums.
-  • isolation: on any spec — acf-whip provides its OWN worktree isolation.
-  • while (true) · for (;;) — you have no clock and no timer, so an unbounded loop hangs the whole /go
-    iteration. Every loop gets a literal integer bound.
-  • the literal text  clean-checkout  anywhere in your regions (see the WORKTREE CONTRACT).
-  • a  .worktree/  path literal — the worktree path is not knowable at authoring time; it is the locked
-    checkout stage's stdout, already bound to the variable WT.
-  • an agentType that is not in the installed list, or a COMPUTED agentType (it must be a literal).
-  • .acfwhip/integrated — that is the LP-CAS ledger; writing it QUARANTINES this task.
-
-════════════════════════ THE ITERATION RULE (read this twice) ════════════════════════
-A stage key is a DURABLE LEDGER KEY. runStage returns the RECORDED result for any key that already
-completed, WITHOUT dispatching an agent. That is what makes a throw cost one stage instead of the task.
-It also means a loop that reuses ONE key runs its agent exactly once and then spins on a frozen result.
-
-  WRONG — the gate runs once and iterations 2 and 3 replay its failure:
-    for (let i = 0; i < 3; i++) { const g = await runStage({ key: 'gate', ... }) ; ... }
-
-  RIGHT — every iteration is its own durable stage:
-    for (let i = 0; i < 3; i++) {
-      const g = await runStage({ key: 'gate', iteration: i, ... })
-      if (g.__failed || g.passed) break
-      const f = await runStage({ key: 'gate-fix', iteration: i, ... })
-      if (f.__failed) break
-    }
-
-Pass  iteration:  on EVERY runStage/runWave call inside any for/while body. Pre-flight rejects a loop
-without it.
-
-════════════════════════ RESULTS ARE ALWAYS OBJECTS ════════════════════════
-runStage NEVER returns null. On agent flakiness (a StructuredOutput non-emit after its two internal
-tries) or an exhausted budget it returns  { __failed: true } . So  r.field  is always safe;
-r.field.sub  is NOT. Test  if (r.__failed) ...  and use  ?.  for anything deeper than one level.
-runWave returns an array the same length as its input, with __failed entries in place.
-Agent flakiness is TRANSIENT — /go retries the task next iteration. It is not a defect to repair.
-
-════════════════════════ WORKTREE CONTRACT (violating this destroys work) ════════════════════════
-${ctx.worktreeContract}
-
-════════════════════════ ${ctx.kindNote} ════════════════════════
-${ctx.kindGuidance}
-
-Now do Step 1, then Step 2, then run the scaffold and write the four regions. Return the
-ArchitectResult: scriptPath, planKeys in execution order, preservedStages copied verbatim from the
-completed list, maxAgents (worst case, loops included), shallow, one line on why this depth, refuse.`
-}
-
-function validatePrompt(ctx, requireStages) {
-  return `Run EXACTLY this command and copy its output into the ValidateResult:
-  bash ${sq(VALIDATE_BIN)} ${sq(ctx.scriptPath)} ${sq(trunkRoot)} --kind ${sq(ctx.kind)} --require-stages ${sq((requireStages || []).join(','))} --fanout ${ctx.fanoutMax} --budget ${ctx.agentBudget} --registry ${sq(REGISTRY.join(','))} --stem ${sq(ctx.stem)}
-It prints ONE JSON line. Copy its fields into the ValidateResult VERBATIM. Add nothing. Judge nothing.
-Do not fix the script. Do not run it.`
-}
-
-const WORKTREE_CONTRACT_CODE = `Exactly ONE agent may write in this task's worktree at a time, and "write" includes editing files,
-running git add or git commit, AND RUNNING THE BUILD OR TEST SUITE (which produces target/,
-__pycache__, node_modules/.cache, coverage output, generated code and formatter rewrites).
-  * The locked checkout stage is the ONLY clean-checkout. Every other stage receives WT as text.
-    Never put A.cleanCheckout (or TASKPATH as a script argument) in an authored stage: every stage's
-    rules deny that command to every key but the locked one, so such a stage fails instead of running.
-  * Mark every writing stage mutates:true. runWave FORCES mutating specs sequential after its
-    read-only chunk, so a mislabelled mutates costs throughput but never correctness.
-  * Read-only is the parallel lane: recon, call-site census, dependency mapping, review lenses,
-    adversarial judging, per-file analysis. Those may fan out freely.
-  * Commit before you finish. The locked verify stage refuses to report completed on a dirty tree,
-    because the REVIEWER's own checkout would stash your uncommitted work away and the task would then
-    be rejected for having no implementation.
-  * NEVER merge, rebase, pull, reset, stash, switch branches, or delete the worktree. The integrator
-    rebuilds this task's candidate from the branch TREE, so N ordinary commits are fine and any history
-    rewriting or trunk merge corrupts it.`
-
 function childCtx(kind, t, basePrompt, folder, waveWidth) {
   const key = t.slug === 'none' ? t.stem : t.slug
   const attemptKey = attemptKeyOf(t)
   const ctx = {
     kind, t, stem: t.stem, slug: t.slug, key, attemptKey,
-    agent: t.agent, branch: `${branchPrefix}/${t.slug}`,
+    // The agent every agentType stage of the harness runs as: the task's role, resolved (3.7.0).
+    agentType: roleOf(t).agentType, branch: `${branchPrefix}/${t.slug}`,
     forkbaseRef: `refs/acfw/forkbase/${t.slug}`,
     taskPath: taskLoc(t, folder),
     materialize: filesStore ? '' : materializeCmd(t),
@@ -1626,45 +1454,25 @@ function childCtx(kind, t, basePrompt, folder, waveWidth) {
     // agent MUST run its own STEP 0, and the preamble would tell it to skip the only checkout it gets.
     basePrompt: (kind === 'impl' || kind === 'review') ? childPreamble(t, kind, basePrompt) : basePrompt,
     phase: 'Iterate',
-    metaName: `whip-${kind}-${t.stem}`.slice(0, 90),
     agentBudget: FULL_BUDGET, fanoutMax: fanoutFor(waveWidth),
-    enabled: true, worktreeContract: WORKTREE_CONTRACT_CODE,
+    enabled: true,
   }
   ctx.ledgerDir = childDirFor(ctx)
   ctx.scriptPath = scriptPathFor(ctx)
-  if (kind === 'impl') {
-    ctx.kindLabel = 'implementation task'
-    ctx.kindNote = 'SINGLE-MUTATOR RULE'
-    ctx.kindGuidance = 'Parallelize recon, localization, per-module analysis, call-site census and design critique. Serialize everything that touches the tree.'
-  } else if (kind === 'direct') {
-    ctx.kindLabel = 'non-code task'
-    ctx.kindNote = 'NON-CODE TASK — NO WORKTREE'
-    ctx.kindGuidance = 'You work in the trunk root and COMMIT NOTHING. Every file you create or modify outside .backlog/ must be assigned to deliverableFiles — the orchestrator\'s single writer stages exactly those paths in the same commit as the state move. A file you do not list is never committed and the next checkout DESTROYS it. This has permanently lost finished work.'
-    ctx.worktreeContract = 'This task has NO worktree and NO branch. Do not run clean-checkout. Do not commit. Report every file you touched in deliverableFiles.'
-  } else if (kind === 'review') {
-    ctx.kindLabel = 'quality review'
-    ctx.kindNote = 'REVIEW LENSES ARE READ-ONLY'
-    ctx.kindGuidance = 'The locked gate stage has already attached to the worktree and run the quality gates; its output is in gate.gateOutput. Your lenses are STRICTLY READ-ONLY: no writes, no git add, no test runs. Author 3-5 lenses appropriate to THIS diff (acceptance-criteria conformance, call-site completeness, security, error and edge paths, test adequacy, public-API stability, docs). Each returns {lens, verdict, severity, findings, evidence} and you assign the array to lensVerdicts. THE VERDICT IS NOT YOURS — the locked epilogue folds the lenses in pure JS, by strict majority, with no veto.'
-  } else {
-    ctx.kindLabel = 'merge-conflict resolution'
-    ctx.kindNote = 'MID-CHERRY-PICK TREE'
-    ctx.kindGuidance = 'The integration worktree is MID-CHERRY-PICK. Author ONE READ-ONLY analyst per conflicted file (mutates:false; they may git show / git log / read files and they NEVER run git add — staging a path clears its unmerged state regardless of content, and the integrator\'s completion oracle is exactly that state being empty). Then exactly ONE mutates:true stager that edits and stages the ENUMERATED conflicted paths — never git add -A, because the integrator already does add -A afterwards and any stray file you leave rides onto trunk. Never run cherry-pick --continue/--commit/--abort/--quit, never git reset, never run the build in that tree, never leave a scratch file.'
-    ctx.worktreeContract = 'This tree is MID-CHERRY-PICK and belongs to the integrator. You may edit conflicted files and git add exactly those paths. Nothing else.'
-  }
   return ctx
 }
 
-function childArgs(ctx, budget, prior, round) {
+function childArgs(ctx, budget, prior) {
   return {
     stem: ctx.stem, slug: ctx.slug, branch: ctx.branch, forkbaseRef: ctx.forkbaseRef,
     taskPath: ctx.taskPath, ledgerDir: ctx.ledgerDir, ledgerBin: LEDGER_BIN, runLock: RUN_LOCK,
     basePrompt: ctx.basePrompt, resultSchema: ACFW_RESULT, lensSchema: REVIEW_LENS,
     shellModel: SHELL_MODEL, shellEffort: EFFORTS.shell || '', agentModels, agentBudget: budget, fanoutMax: ctx.fanoutMax,
-    registry: REGISTRY, agentType: ctx.agent && ctx.agent !== 'none' ? ctx.agent : '',
+    registry: REGISTRY, agentType: ctx.agentType || '',
     git: { commits: prior.commits, dirty: prior.dirty, worktree: prior.worktree },
     trunkRoot, cleanCheckout: CLEAN_CHECKOUT, priorStages: prior.priorStages,
-    shallow: ctx.shallow === true, conflictedFiles: ctx.conflictedFiles || '',
-    resolverWorktree: ctx.resolverWorktree || '', round,
+    conflictedFiles: ctx.conflictedFiles || '',
+    resolverWorktree: ctx.resolverWorktree || '',
   }
 }
 
@@ -1816,9 +1624,16 @@ Report token (the word after TOKEN). Change nothing: never run clean-checkout, n
   return { present: !!r && r.token === 'present', why: r ? `token ${r.token}` : 'probe non-emit' }
 }
 
-async function runAuthoredUnit(ctx) {
-  if (!ESCALATE) return { via: 'legacy', why: 'escalation off' }
-  if (!ctx.enabled) return { via: 'legacy', why: `${ctx.kind} escalation disabled` }
+// Kinds whose shared harness threw a SCRIPT DEFECT this run. Every unit of a kind runs the same file
+// (3.7.0), so a defect in it is systemic, not per task: without this, each later unit of that kind
+// would pay for the scout, the token restore, every stage up to the throw, a second scout, a WIP
+// commit, and then the single-agent fallback anyway.
+const harnessOffKinds = new Set()
+const HARNESS_DEFECT = /\b(TypeError|ReferenceError|SyntaxError|RangeError)\b|is not defined|is not a function|Cannot read propert|Invalid JSON Schema/
+async function runChildUnit(ctx) {
+  if (!ESCALATE) return { via: 'legacy', why: 'child harness off' }
+  if (!ctx.enabled) return { via: 'legacy', why: `${ctx.kind} harness disabled` }
+  if (harnessOffKinds.has(ctx.kind)) return { via: 'legacy', why: `the ${ctx.kind} harness threw a script defect earlier this run` }
 
   // Lane FIRST, then tier. The tier check must be on the far side of the lane or every unit in a wave
   // samples the same pre-wave agentsUsed, all read FULL, and the ladder can never fire mid-wave.
@@ -1837,96 +1652,57 @@ async function runAuthoredUnit(ctx) {
       if (!tk.present) return { via: 'defer', why: tk.why }
     }
 
-    let prior = await scout(ctx)   // before round 0 too: a re-dispatch may already have progress
-    // Once per dispatch, never per amend round: after round 0 the harness itself may have dirtied the
-    // tree, and the whole point of the guard is that no second checkout ever runs against live work.
+    const prior = await scout(ctx)   // a re-dispatch may already have progress, which the child replays
+    // Once per dispatch: the whole point of the guard is that no second checkout ever runs against
+    // live work.
     if (ctx.kind === 'impl' && needsTokenRestore(ctx.t)) tokenRestoreLast.set(ctx.stem, await restoreCheckoutToken(ctx))
-    let lastErr = '', round = 0
 
-    while (round <= MAX_AMEND) {
-      // ---- 1. AUTHOR / AMEND. Real design work => NO model option (session model), like specialists.
-      const aopts = { label: `arch:${ctx.kind}:${ctx.key}${round ? `:amend${round}` : ''}`, phase: ctx.phase, schema: ARCHITECT }
-      // The architect persona is optional, but its ABSENCE used to be completely silent: the agent has
-      // been documented since 3.2.0 and no installer ever created it, so registryHas was false on
-      // every project and the headline capability degraded to the default agent everywhere, for two
-      // releases, with nothing in the log or the report to say so. Announce it once per run; the
-      // report carries it too, so a run that quietly used the fallback is distinguishable afterwards.
-      if (registryHas('workflow-architect')) aopts.agentType = 'workflow-architect'
-      else if (!archMissingLogged) {
-        archMissingLogged = true
-        log('⚠ no workflow-architect agent installed — harnesses are being authored by the default agent (run /whip-init to install it: content/agent-patterns/universal/workflow-architect-pattern.md)')
+    // RUN. The ONE workflow() call site in acf-whip. Pre-charge the ENFORCED ceiling (runStage
+    // hard-guards used >= BUDGET), not a promise, then true it up from what the child reports.
+    const CHILD_TIER = {}; tierOf.set(CHILD_TIER, 'child')
+    charge(CHILD_TIER, budget)
+    let out = null, threw = null
+    try { out = await workflow({ scriptPath: ctx.scriptPath }, childArgs(ctx, budget, prior)) }
+    catch (e) { threw = e }
+    const reported = (out && typeof out.agentsUsed === 'number') ? out.agentsUsed : budget
+    const refund = Math.max(0, budget - Math.min(budget, reported))
+    agentsUsed -= refund                       // true up DOWNWARD only
+    agentsByTier.child -= refund
+    if (out && Array.isArray(out.stagesReplayed)) esc.replayed += out.stagesReplayed.length
+
+    if (!threw && out && out.ok !== false) { esc.childRuns++; return { via: 'workflow', raw: out, prior } }
+
+    let why
+    if (threw) {
+      const msg = String((threw && threw.message) || threw)
+      // Environment kill switch (an older runtime, a name-only workflow policy, no workflow hook):
+      // probe by DOING — one throw, then verbatim 3.1.0 for the rest of the run.
+      // 'named workflows' is the TOP-LEVEL tool's wording, 'named bundled workflows' is in-script
+      // workflow()'s — the two diverge, so both must be here or a copy from either side stops
+      // matching. The trailing alternatives are permission REFUSALS: not a missing capability, and
+      // nothing a re-run of the same shipped harness can change, so fall back once for the run.
+      if (/named (bundled )?workflows|nesting is limited|is not a function|not available in this build|unknown workflow|script path this tool returned|outside the readable set|requested permissions|permission denied/i.test(msg)) {
+        ESCALATE = false
+        log(`↷ child harness disabled for this run — workflow() unavailable here (${msg.slice(0, 140)})`)
+        esc.fellBack++; return { via: 'legacy', why: 'workflow() unavailable', prior }
       }
-      // Tagged, not counted: safeAgent is the charge point, so a retried architect call spends two.
-      tierOf.set(aopts, 'architect')
-      const a = await safeAgent(architectPrompt(ctx, budget, round, lastErr, prior), aopts, () => null)
-      if (!a || a.wrote !== true) { esc.fellBack++; return { via: 'legacy', why: 'architect wrote no script', prior } }
-      if (a.refuse === 'unrepairable') { esc.fellBack++; return { via: 'legacy', why: `architect declined: ${a.summary}`, prior } }
-      if (a.refuse === 'dependency-missing') { esc.refused++; return { via: 'refuse', needsTask: a.needsTask || '' } }
-      ctx.shallow = a.shallow === true
-      log(`▸ ${ctx.stem}: harness ${round ? `amended (round ${round}/${MAX_AMEND})` : 'authored'} — ${(a.planKeys || []).length} stage(s), <=${a.maxAgents} agents${a.shallow ? ' [shallow]' : ''} — ${String(a.summary || '').slice(0, 140)}`)
-      if (a.shallow) esc.shallow++
-
-      // ---- 2. PRE-FLIGHT. The parent has no filesystem and cannot compile the child itself, so an
-      //         agent runs the validator binary. Most throw classes never become throws.
-      const v = await safeAgent(validatePrompt(ctx, prior.names),
-        shellOpts({ label: `val:${ctx.kind}:${ctx.key}:${round}`, phase: ctx.phase, schema: VALIDATE }),
-        () => ({ ok: false, parser: 'none', errors: ['validator agent non-emit'], warnings: [], stageCount: 0, mutatingStages: 0 }))
-      if (!v.ok) {
-        esc.preflight++
-        const nextErr = `pre-flight: ${(v.errors || []).slice(0, 6).join('; ')}`
-        log(`✗ ${ctx.stem}: pre-flight rejected the harness — ${nextErr.slice(0, 240)}`)
-        // Convergence: if the errors are not a strict improvement, stop paying for rounds.
-        if (round >= 1 && !improved(lastErr, nextErr)) { esc.fellBack++; return { via: 'legacy', why: 'pre-flight not converging', prior } }
-        lastErr = nextErr; round++; esc.amended++; continue
+      why = msg.slice(0, 400)
+      if (HARNESS_DEFECT.test(`${(threw && threw.name) || ''} ${msg}`) && !harnessOffKinds.has(ctx.kind)) {
+        harnessOffKinds.add(ctx.kind)
+        log(`⚑ the shared ${ctx.kind} harness threw a script defect (${msg.slice(0, 120)}) — every later ${ctx.kind} unit this run uses single-agent dispatch`)
       }
-      if ((v.warnings || []).length) log(`  ${ctx.stem}: pre-flight warnings — ${v.warnings.slice(0, 3).join('; ').slice(0, 200)}`)
-
-      // ---- 3. RUN. The ONE workflow() call site in acf-whip.
-      //         Pre-charge the ENFORCED ceiling (runStage hard-guards used >= BUDGET), not a promise.
-      const CHILD_TIER = {}; tierOf.set(CHILD_TIER, 'child')
-      charge(CHILD_TIER, budget)
-      let out = null, threw = null
-      try { out = await workflow({ scriptPath: ctx.scriptPath }, childArgs(ctx, budget, prior, round)) }
-      catch (e) { threw = e }
-      const reported = (out && typeof out.agentsUsed === 'number') ? out.agentsUsed : budget
-      const refund = Math.max(0, budget - Math.min(budget, reported))
-      agentsUsed -= refund                       // true up DOWNWARD only
-      agentsByTier.child -= refund
-      if (out && Array.isArray(out.stagesReplayed)) esc.replayed += out.stagesReplayed.length
-
-      if (!threw && out && out.ok !== false) { esc.authored++; return { via: 'workflow', raw: out, prior } }
-
-      if (threw) {
-        const msg = String((threw && threw.message) || threw)
-        // Environment kill switch (an older runtime, a name-only workflow policy, no workflow hook):
-        // probe by DOING — one throw, then verbatim 3.1.0 for the rest of the run.
-        // 'named workflows' is the TOP-LEVEL tool's wording, 'named bundled workflows' is in-script
-        // workflow()'s — the two diverge, so both must be here or a copy from either side stops
-        // matching. The trailing alternatives are permission REFUSALS: not a missing capability, but
-        // also not something a repair round can converge on, so probe-by-doing and fall back once.
-        if (/named (bundled )?workflows|nesting is limited|is not a function|not available in this build|unknown workflow|script path this tool returned|outside the readable set|requested permissions|permission denied/i.test(msg)) {
-          ESCALATE = false
-          log(`↷ escalation disabled for this run — workflow() unavailable here (${msg.slice(0, 140)})`)
-          esc.fellBack++; return { via: 'legacy', why: 'workflow() unavailable', prior }
-        }
-        lastErr = msg.slice(0, 400)
-      } else {
-        lastErr = `child stage '${(out && out.stage) || '?'}': ${(out && out.error) || 'returned ok:false'}`.slice(0, 400)
-      }
-
-      // ---- 4. SCOUT, ALWAYS, BEFORE AMENDING. Three failure paths, one uniformly-shaped `prior`.
-      const before = prior.names.length, beforeCommits = prior.commits.length
-      prior = await scout(ctx)
-      const advanced = prior.names.length > before || prior.commits.length > beforeCommits
-      log(`✗ ${ctx.stem}: harness threw — ${lastErr.slice(0, 160)}; progress: ${prior.names.length} stage(s) ledgered, ${prior.commits.length} commit(s), ${prior.dirty.length} dirty${advanced ? '' : ' (NO advance since last round)'}`)
-      // The ledger makes convergence MEASURABLE: another round is granted only if the last one moved something.
-      if (round >= 1 && !advanced) { esc.fellBack++; return { via: 'legacy', why: 'amend not converging', prior } }
-      if (round >= MAX_AMEND) break
-      round++; esc.amended++
+    } else {
+      why = `child stage '${(out && out.stage) || '?'}': ${(out && out.error) || 'returned ok:false'}`.slice(0, 400)
     }
+
+    // The shipped harness threw. Nothing here can repair it (there is no author to amend it since
+    // 3.7.0), so scout what the child left behind — the caller commits it as WIP before the fallback's
+    // own clean-checkout could stash it — and hand the task to single-agent dispatch.
+    const after = await scout(ctx)
+    log(`✗ ${ctx.stem}: harness threw — ${why.slice(0, 160)}; progress: ${after.names.length} stage(s) ledgered, ${after.commits.length} commit(s), ${after.dirty.length} dirty — handing it to single-agent dispatch`)
     esc.fellBack++
-    esc.faults.push({ stem: ctx.stem, kind: ctx.kind, rounds: round, lastError: lastErr.slice(0, 200) })
-    return { via: 'legacy', why: `amend budget exhausted: ${lastErr.slice(0, 160)}`, prior }
+    esc.faults.push({ stem: ctx.stem, kind: ctx.kind, lastError: why.slice(0, 200) })
+    return { via: 'legacy', why: `harness threw: ${why.slice(0, 160)}`, prior: after }
   } finally { releaseLane() }
 }
 
@@ -1956,8 +1732,13 @@ show.
    From the second run capture: doctorOk (SUMMARY ok=true), doctorSummary (the verbatim SUMMARY line), fatals (verbatim FATAL| lines).
 4. Core count (for the child-workflow concurrency bound):  sysctl -n hw.ncpu 2>/dev/null || nproc  -> cpuCores (0 if neither works).
 5. Installed agent registry:  ls -1 ${sq(trunkRoot)}/.claude/agents/*.md 2>/dev/null | sed -E 's#.*/##; s#\\.md$##'  -> agents (an empty list is not an error).
-5b. Declared models:  grep -l '^model:' ${sq(trunkRoot)}/.claude/agents/*.md 2>/dev/null | while read -r f; do printf '%s=%s\\n' "$(basename "$f" .md)" "$(sed -n 's/^model:[[:space:]]*//p' "$f" | head -1)"; done  -> agentModels, one "name=model" line each. Omit any agent with no model: line — omission means "inherit the session model". An empty list is not an error.
-6. Child-workflow tooling probe:  bash ${sq(SCAFFOLD)} --stdout --kind impl --stem probe --meta-name probe >/dev/null 2>&1 && echo yes || echo no  -> scaffoldOk.
+5b. Declared models, read from each file's FRONTMATTER only (a body line that starts with model: is not a declaration):
+      for f in ${sq(trunkRoot)}/.claude/agents/*.md; do [ -f "$f" ] || continue; m=$(awk 'NR==1 && $0!="---" {exit} NR>1 && $0=="---" {exit} /^model:/ {sub(/^model:[[:space:]]*/, ""); print; exit}' "$f"); [ -n "$m" ] && printf '%s=%s\\n' "$(basename "$f" .md)" "$m"; done
+    -> agentModels, one "name=model" line each. Omit any agent with no model: line — omission means "inherit the session model". An empty list is not an error.
+5c. Project role skills:  ls -1d ${sq(trunkRoot)}/.claude/skills/*/SKILL.md 2>/dev/null | sed -E 's#/SKILL\\.md$##; s#.*/##'  -> skills (an empty list is not an error).
+6. Default child harnesses, one per kind (every unit of a kind runs the same file with its own args):
+      ( for k in ${HARNESS_KINDS.join(' ')}; do bash ${sq(SCAFFOLD)} ${sq(DEFAULT_HARNESS_DIR)}/$k.workflow.js --kind $k --stem default --meta-name whip-$k${GATE_CMD ? ` --gate ${sq(GATE_CMD)}` : ''} --trunk-root ${sq(trunkRoot)} >/dev/null || exit 1; done ) && echo yes || echo no
+    -> scaffoldOk (true only if it printed yes).
 Return the BootstrapResult.`,
   shellOpts({ label: 'bootstrap', phase: 'Bootstrap', schema: BOOTSTRAP }),
   () => null,
@@ -2041,17 +1822,19 @@ for (const line of (Array.isArray(boot.agentModels) ? boot.agentModels : [])) {
 if (Object.keys(agentModels).length) {
   log(`model routing: ${Object.keys(agentModels).length} installed agent(s) declare a model — honouring each (shell tier: ${SHELL_MODEL}${EFFORTS.shell ? `, effort ${EFFORTS.shell}` : ''})`)
 }
-if (ESCALATE && !REGISTRY.length) {
-  ESCALATE = false
-  log('⚑ escalation off — .claude/agents/ is empty, so an authored harness would have no specialist to dispatch. Run /whip-add-agents.')
+SKILLS = Array.isArray(boot.skills) ? boot.skills.filter((s) => typeof s === 'string' && s) : []
+// A role that names a skill needs the worker that loads it. Without it the task still runs (on the
+// runtime's default subagent, told to load the skill), so say it once instead of failing anything.
+if (!registryHas(WORKER)) {
+  log(`⚑ no ${WORKER} agent installed — a task whose role is a skill runs on the default subagent. Run /whip-init to install it.`)
 }
 if (ESCALATE && boot.scaffoldOk === false) {
-  // A missed chmod +x would otherwise degrade 100% of escalations SILENTLY, with esc.fellBack as the
-  // only signal. Fail loudly once instead.
+  // A missed chmod +x would otherwise degrade 100% of units SILENTLY, with esc.fellBack as the only
+  // signal. Fail loudly once instead.
   ESCALATE = false
-  log('⚑ escalation off — the child-workflow scaffold did not run. Check that skills/lib/bin/acfw-child-* are executable.')
+  log('⚑ child harness off — the default harnesses could not be scaffolded. Check that skills/lib/bin/acfw-child-* are executable.')
 }
-if (ESCALATE) log(`escalation on — per-task authored harnesses (lanes=${LANES} pool=${POOL} cap=${AGENT_CAP} review=${ESCALATE_REVIEW ? 'on' : 'off'})`)
+if (ESCALATE) log(`child harness on — the shipped default harness per task (lanes=${LANES} pool=${POOL} cap=${AGENT_CAP} review=${ESCALATE_REVIEW ? 'on' : 'off'}; roles: ${REGISTRY.length} agent(s), ${SKILLS.length} skill(s))`)
 let capReached = false
 
 // ============================ ITERATE ============================
@@ -2605,10 +2388,13 @@ Return the ScanResult.`
     collectIntegrateWarnings(t, r)
     if (r && r.outcome === 'resolver-needed') {
       log(`integrate ${t.slug}: conflict — dispatching resolver ${r.resolverAgent || t.agent || '(default)'}`)
-      // NO model: here — the conflict resolver does REAL merge-conflict reasoning; session model + agentType.
+      // NO model: here — the conflict resolver does REAL merge-conflict reasoning. typedOpts adds the
+      // model its resolved agent declares (an installed agent, or whippet), else the session model.
       const ropts = { label: `resolve:${t.slug}`, phase: 'Iterate' }
-      const ragent = r.resolverAgent || t.agent
-      if (ragent && ragent !== 'none') ropts.agentType = ragent
+      // The integrator may name a resolver; otherwise the task's own role resolves it (3.7.0), so a
+      // role that is a skill resolves on the worker instead of reaching agentType unchecked.
+      const rrole = r.resolverAgent ? resolveRole(r.resolverAgent, REGISTRY, SKILLS, WORKER) : roleOf(t)
+      if (rrole.agentType) ropts.agentType = rrole.agentType
       // SEAM (iii): fan out READ, fan in WRITE. Multiple agents may NOT write a mid-cherry-pick tree —
       // shared unwrapped index.lock, last-writer-wins on a file, and N chances to run a forbidden
       // cherry-pick --continue the integrator cannot recover from. There is also no throughput argument:
@@ -2618,7 +2404,8 @@ Return the ScanResult.`
         const rctx = childCtx('resolve', t, resolverPrompt(t, r), 'accepted', 1)
         rctx.conflictedFiles = r.resolverConflictedFiles || ''
         rctx.resolverWorktree = r.resolverWorktree || ''
-        const res = await runAuthoredUnit(rctx)
+        rctx.agentType = rrole.agentType
+        const res = await runChildUnit(rctx)
         if (res.via === 'workflow') resolved = coerceResolveResult(res.raw)
       }
       if (!resolved) {
@@ -2755,7 +2542,7 @@ Return the ScanResult.`
       // reviewTokenObserved says why. 'defer' charges nothing and moves nothing: the next scan's
       // observed fields put the task through that gate instead.
       rctx.tokenStale = !tokenObserved
-      const res = await runAuthoredUnit(rctx)
+      const res = await runChildUnit(rctx)
       if (res.via === 'defer') {
         log(`↷ ${t.stem}: clean-checkout token not observed before the review panel (${res.why}) — left in in-review/ for the next scan's token gate, no rejection charged`)
         return
@@ -2763,8 +2550,28 @@ Return the ScanResult.`
       if (res.via === 'workflow') rr = coerceAcfwResult(res.raw, ['accepted', 'rejected', 'none'])
       if (!rr) rr = await agentC(rprompt, typedOpts({ label: `review:${t.slug}`, phase: 'Iterate', schema: ACFW_RESULT, agentType: 'quality-reviewer' }, 'review'))
     } else {
+      // 3.7.0: one review per accepted diff. The child harness's adversarial stage is already a
+      // fresh-context quality-reviewer reading this task's diff against its Acceptance Criteria, after
+      // the gates passed. When it accepted EXACTLY the commit the child reports, a second reviewer
+      // re-reads the same diff for the same criteria, so it is skipped. Anything else reviews as
+      // before: a fix after the review, no harness (legacy dispatch), a non-code task, the panel on.
+      // The clean-checkout token is still checked first — that is the one thing the reviewer's
+      // PRE-STEP-0 asks that the harness review does not — and an unobserved token runs the full review.
+      const hr = opts && opts.harnessReview
+      if (!isNone && harnessAcceptHolds(hr)) {
+        const tk = await reviewTokenObserved(childCtx('review', t, rprompt, 'in-review', 1))
+        if (tk.present) {
+          esc.reviewSkipped++
+          const sha = hr.reviewedSha.trim()
+          rr = { transition: 'accepted', commitSha: sha, rejectionIncrement: 0, faultClass: 'quality',
+            notes: `accepted by the in-harness adversarial review (quality-reviewer) at ${sha.slice(0, 12)}; it reviewed this exact commit, so the separate review was skipped` }
+          log(`✓ ${t.stem}: accepted by the in-harness adversarial review at ${sha.slice(0, 12)} — separate review skipped`)
+        } else {
+          log(`  ${t.stem}: in-harness review accepted, but the clean-checkout token was not observed (${tk.why}) — running the full review`)
+        }
+      }
       // Reviewers ALWAYS run as quality-reviewer (independent review — never the implementer's agent).
-      rr = await agentC(rprompt, typedOpts({ label: `review:${isNone ? t.stem : t.slug}`, phase: 'Iterate', schema: ACFW_RESULT, agentType: 'quality-reviewer' }, 'review'))
+      if (!rr) rr = await agentC(rprompt, typedOpts({ label: `review:${isNone ? t.stem : t.slug}`, phase: 'Iterate', schema: ACFW_RESULT, agentType: 'quality-reviewer' }, 'review'))
     }
     const rv = reviewVerdict(rr)
     if (rv.mechanism) { log(`↷ ${t.stem}: review reported a MECHANISM fault (${(rr.notes || '').slice(0, 120)}) — left in-review/, no rejection charged`); return }
@@ -2787,27 +2594,18 @@ Return the ScanResult.`
     // already expresses "this kind of work runs on that model", and honouring it explicitly puts the
     // choice in the run report instead of leaving it to whatever the runtime resolves for an
     // agentType inside a workflow (which is undocumented). No frontmatter model => session model,
-    // exactly as before.
+    // exactly as before. The agent is the task's RESOLVED role (3.7.0): an installed agent it names,
+    // else the whippet worker, which the prompt tells to load the role skill.
     const baseOpts = { label: `${d.kind}:${d.t.slug === 'none' ? d.t.stem : d.t.slug}`, phase: 'Iterate', schema: ACFW_RESULT }
-    const at = d.t.agent
-    if (at && at !== 'none') baseOpts.agentType = at
+    const at = roleOf(d.t).agentType
+    if (at) baseOpts.agentType = at
     const opts = typedOpts(baseOpts, 'specialist')
 
-    // SEAM (i): the task runs as its OWN authored child workflow. runAuthoredUnit never throws; on any
-    // exhaustion it returns via:'legacy' and we make the EXACT 3.1.0 call below, whose throw maps to
-    // null in the parallel thunk — byte-identical degradation to 3.1.0.
+    // SEAM (i): the task runs as its OWN child workflow. runChildUnit never throws; on any exhaustion
+    // it returns via:'legacy' and we make the EXACT 3.1.0 call below, whose throw maps to null in the
+    // parallel thunk — byte-identical degradation to 3.1.0.
     const ctx = childCtx(d.kind === 'direct' ? 'direct' : 'impl', d.t, prompt, 'in-progress', waveWidth)
-    const es = await runAuthoredUnit(ctx)
-    if (es.via === 'refuse') {
-      // The architect found unmodeled work before running anything. Park WITHOUT charging Block-Count:
-      // an agent that attempted nothing must not spend one of the task's three lives.
-      parkedThisRun.add(d.t.stem)
-      if (es.needsTask) parkedNeeds.set(d.t.stem, es.needsTask.slice(0, 200))
-      log(`⚑ ${d.t.stem}: architect refused — unmodeled prerequisite: ${es.needsTask || '(unspecified)'} — parked`)
-      await streamWrite([{ stem: d.t.stem, toState: 'blocked', agent: 'orchestrator', notes: (es.needsTask || 'unmodeled prerequisite').slice(0, 200), inc: 0, binc: 0 }], `block#${iter}:${d.t.stem}`)
-      productiveDispatch = true
-      return
-    }
+    const es = await runChildUnit(ctx)
     let r
     if (es.via === 'workflow') {
       r = coerceAcfwResult(es.raw, ['completed', 'blocked', 'none'])
@@ -2847,7 +2645,12 @@ Return the ScanResult.`
       { stem: d.t.stem, toState: 'in-review', agent: 'orchestrator', notes: 'review-dispatch', inc: 0 },
     ], `done#${iter}:${d.t.stem}`)
     productiveDispatch = true
-    await runReviewAndIntegrate(d.t, { tokenStale: true })
+    // The child's own adversarial verdict rides along, so a review that already saw this exact commit
+    // is not paid for twice (harnessAcceptHolds decides; the legacy path carries none).
+    const harnessReview = es.via === 'workflow' && es.raw
+      ? { reviewVerdict: es.raw.reviewVerdict, reviewedSha: es.raw.reviewedSha, commitSha: es.raw.commitSha }
+      : null
+    await runReviewAndIntegrate(d.t, { tokenStale: true, harnessReview })
   }
 
   // Pre-existing accepted leftovers (from the scan) CAN be interdependent — integrate them in one
@@ -3095,9 +2898,9 @@ return {
   // a fully escalated one — the single most misleading way this feature could fail.
   agentsUsed,
   agentCap: AGENT_CAP,
-  // Whether harnesses were authored by the dedicated persona or by the default agent. Without this a
-  // run that silently degraded is indistinguishable from one that did not.
-  workflowArchitectInstalled: registryHas('workflow-architect'),
+  // 3.7.0 roles. Whether the generic worker exists, and how many roles each kind could resolve to.
+  // Without the worker, a role that is a skill ran on the runtime's default subagent instead.
+  roles: { worker: WORKER, workerInstalled: registryHas(WORKER), agents: REGISTRY.length, skills: SKILLS.length },
   // 3.4.0 cost legibility. Which model each TIER ran on, and how many agents each tier spent. A run
   // that silently routed every specialist to the session model — because the project declares no
   // frontmatter models, or because an older bootstrap relayed none — is otherwise indistinguishable
@@ -3110,13 +2913,12 @@ return {
   escalation: {
     enabled: ESCALATE,
     reviewEnabled: ESCALATE_REVIEW,
-    authored: esc.authored,
-    amended: esc.amended,
-    preflightRejected: esc.preflight,
+    childRuns: esc.childRuns,
     fellBack: esc.fellBack,
-    refused: esc.refused,
-    shallow: esc.shallow,
     stagesReplayed: esc.replayed,
+    // Whether the impl harness ran a configured gate command (ACFW_GATE_CMD). The review skip needs one.
+    gateConfigured: !!GATE_CMD,
+    reviewSkipped: esc.reviewSkipped,
     faults: esc.faults,
   },
   // A SCOPED run never says "Backlog": it finished the tasks it was given, and claiming the board is
@@ -3140,8 +2942,8 @@ return {
     + (lastFatalsNotGating.length
       ? ` ${lastFatalsNotGating.length} integrity FATAL(s) named tasks outside this run and did not gate it — run /whip-doctor to see them.`
       : '')
-    + (ESCALATE && esc.authored === 0 && esc.fellBack > 0
-      ? ` ⚑ NO harness was authored this run (${esc.fellBack} fell back to single-agent dispatch) — check that acf-whip/skills/lib/bin/acfw-child-* are executable and that .claude/agents/ is populated.`
+    + (ESCALATE && esc.childRuns === 0 && esc.fellBack > 0
+      ? ` ⚑ NO child harness ran this run (${esc.fellBack} fell back to single-agent dispatch) — check that acf-whip/skills/lib/bin/acfw-child-* are executable; escalation.faults names what the harness threw.`
       : '')
     + (needsOperator.length ? ` ${needsOperator.length} task(s) parked for an operator (a retry cap, a missing dependency or a clean-checkout token that never came back; needsOperator says which): ${needsOperator.map((n) => n.stem).join(', ')}.` : '')
     + (integrationWarnings.size

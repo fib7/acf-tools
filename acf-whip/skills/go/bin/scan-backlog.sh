@@ -356,9 +356,12 @@ if [ "$DIGEST" = true ]; then
       c=index($0, ":"); if (c==0) next
       f=substr($0, 1, c-1); rest=substr($0, c+1)
       if (!(f in files)) next
-      if (match(rest, /\*\*ID\*\*:[ \t]*/))            { v=substr(rest, RSTART+RLENGTH); gsub(/[ \t]+$/, "", v); id[f]=v }
-      else if (match(rest, /\*\*Worktree\*\*:[ \t]*/)) { v=substr(rest, RSTART+RLENGTH); gsub(/[ \t]/, "", v);   slug[f]=v }
-      else if (match(rest, /\*\*Integrated-At\*\*:[ \t]*/)) { v=substr(rest, RSTART+RLENGTH); gsub(/[ \t]/, "", v); integ[f]=v }
+      # FIRST match per file wins, as in field() (head -1). The evidence section a worker writes repeats these
+      # labels; letting the last line win turned an accepted task slug into evidence prose, so the
+      # task read as branchless, counted terminal, and its work was never integrated.
+      if (match(rest, /\*\*ID\*\*:[ \t]*/))            { if (!(f in id))    { v=substr(rest, RSTART+RLENGTH); gsub(/[ \t]+$/, "", v); id[f]=v } }
+      else if (match(rest, /\*\*Worktree\*\*:[ \t]*/)) { if (!(f in slug))  { v=substr(rest, RSTART+RLENGTH); gsub(/[ \t]/, "", v);   slug[f]=v } }
+      else if (match(rest, /\*\*Integrated-At\*\*:[ \t]*/)) { if (!(f in integ)) { v=substr(rest, RSTART+RLENGTH); gsub(/[ \t]/, "", v); integ[f]=v } }
     }
     END {
       cInteg=0; cTerm=0

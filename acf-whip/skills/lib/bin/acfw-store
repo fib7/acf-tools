@@ -63,14 +63,15 @@ if [ "$SUB" = "info" ]; then
   fi
   MODELS=$(acfw_resolve_models "$REPO_ROOT")
   EFFORT_SHELL=$(acfw_resolve_efforts "$REPO_ROOT") || exit 2
+  GATE_CMD_V=$(acfw_resolve_gate_cmd "$REPO_ROOT")
   M_SHELL=${MODELS%%"$(printf '\t')"*}
   M_REST=${MODELS#*"$(printf '\t')"}
   M_JUDGE=${M_REST%%"$(printf '\t')"*}
   M_AUTHOR=${M_REST#*"$(printf '\t')"}
-  printf '{"store":"%s","configFile":"%s","adapter":"%s","runLock":"%s","integrationMode":"%s","bareGo":"%s","focusFile":"%s","focusCount":%s,"models":{"shell":"%s","judge":"%s","author":"%s"},"efforts":{"shell":"%s"},"contractVersion":%s}\n' \
+  printf '{"store":"%s","configFile":"%s","adapter":"%s","runLock":"%s","integrationMode":"%s","bareGo":"%s","focusFile":"%s","focusCount":%s,"models":{"shell":"%s","judge":"%s","author":"%s"},"efforts":{"shell":"%s"},"gateCmd":"%s","contractVersion":%s}\n' \
     "$(jesc "$STORE")" "$(jesc "$CFG")" "$(jesc "$ADAPTER")" "$(jesc "$RUN_LOCK")" "$(jesc "$MODE")" \
     "$(jesc "$BARE_GO")" "$(jesc "$FOCUS_FILE")" "${FOCUS_COUNT:-0}" \
-    "$(jesc "$M_SHELL")" "$(jesc "$M_JUDGE")" "$(jesc "$M_AUTHOR")" "$(jesc "$EFFORT_SHELL")" "$ACFW_CONTRACT_VERSION"
+    "$(jesc "$M_SHELL")" "$(jesc "$M_JUDGE")" "$(jesc "$M_AUTHOR")" "$(jesc "$EFFORT_SHELL")" "$(jesc "$GATE_CMD_V")" "$ACFW_CONTRACT_VERSION"
   exit 0
 fi
 

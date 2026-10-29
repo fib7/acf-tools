@@ -70,7 +70,7 @@ You design system architecture and write technical specifications.
 
 **CANNOT:**
 
-- Implement code → specialist engineers
+- Implement code → the implementing role (an installed agent, or whippet with the role skill)
 - Deploy infrastructure → devops/infrastructure-engineer
 - Review implementation quality → quality-reviewer
 

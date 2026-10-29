@@ -158,7 +158,9 @@ const B = 'feature-003-login-ui'
 }
 
 // ============================ the mocked workflow runtime ============================
-const AGENTS = ['go-engineer', 'react-engineer', 'quality-reviewer']
+// task-engineer is installed, as /whip-init installs it: /task's planners and authors dispatch it by
+// name, and since 3.7.0 a missing one falls back to the default subagent (phase20 covers that).
+const AGENTS = ['go-engineer', 'react-engineer', 'quality-reviewer', 'task-engineer']
 const stub = (o) => Object.assign({
   title: 'T', category: 'feature', priority: 'high', assignedAgent: 'go-engineer', isCodeMutating: true,
   prGroup: '', touchesGlobs: ['services/x/**'], dependencies: [], estimatedHours: '4',

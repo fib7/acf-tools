@@ -61,9 +61,14 @@ fi
 ROOT="$ACFW_TRUNK_ROOT"
 TRUNK="$ACFW_TRUNK_BRANCH"
 KEY="$(basename "$TASK_FILE" .md)"
-SLUG=$(grep -E '^- \*\*Worktree\*\*:' "$TASK_FILE" 2>/dev/null | sed -E 's/.*Worktree\*\*:[[:space:]]*//' | tr -d '[:space:]')
+# FIRST match only, like every other field reader (field() in the scanner and the files adapter, and
+# clean-checkout's grep -m1). A worker's evidence section legitimately repeats the label
+# ("- **Worktree**: `.worktree/x` on branch `worktree/x`"); concatenating every match produced a slug
+# no branch has, so publish_from_branch published nothing and an accepted task exited 4 as if it were
+# historical — finished work that never landed, reported as done.
+SLUG=$(grep -m1 -E '^- \*\*Worktree\*\*:' "$TASK_FILE" 2>/dev/null | sed -E 's/.*Worktree\*\*:[[:space:]]*//' | tr -d '[:space:]')
 [ -n "$SLUG" ] || SLUG="$KEY"
-ASSIGNED_AGENT=$(grep -E '^- \*\*Assigned Agent\*\*:' "$TASK_FILE" 2>/dev/null | sed -E 's/.*Assigned Agent\*\*:[[:space:]]*//' | tr -d '[:space:]')
+ASSIGNED_AGENT=$(grep -m1 -E '^- \*\*Assigned Agent\*\*:' "$TASK_FILE" 2>/dev/null | sed -E 's/.*Assigned Agent\*\*:[[:space:]]*//' | tr -d '[:space:]')
 
 acfw_load_namespace "$ROOT"
 MARKER="$(acfw_marker_path "$KEY")"
@@ -351,8 +356,9 @@ build_gate_land() {
 # ================= post-resolver mode =================
 # Resolver protocol: the dispatched agent resolves conflict markers and `git add`s the files in
 # INTEG_WT (it does NOT run cherry-pick --continue/commit — the integrator owns the commit). The
-# signal of an unfinished resolution is therefore UNMERGED PATHS, not the lingering CHERRY_PICK_HEAD
-# that `cherry-pick --no-commit` always leaves after a conflict. Any remaining unmerged path = the
+# signal of an unfinished resolution is therefore UNMERGED PATHS. (A conflicting `cherry-pick
+# --no-commit` of one commit leaves MERGE_MSG and AUTO_MERGE but no CHERRY_PICK_HEAD; the ORIG_HEAD the
+# resolve probe compares against is set explicitly when the worktree is created, below.) Any remaining unmerged path = the
 # resolver gave up -> mechanism (never a quality reject). Otherwise clear the sequencer state and
 # proceed to the SAME build/sanity/gate/land path as a clean apply.
 if [ "$MODE" = "post-resolver" ]; then
@@ -417,6 +423,12 @@ cleanup_wt
 mkdir -p "$(dirname "$INTEG_WT")"
 git -C "$ROOT" worktree add --detach -q "$INTEG_WT" "$OBSERVED" \
   || { emit "mechanism worktree-add-failed key=$KEY"; exit 9; }
+# Record the tip this attempt starts from as the worktree's ORIG_HEAD, explicitly. The resolve
+# harness's locked probe proves nobody committed behind the integrator's back by checking HEAD ==
+# ORIG_HEAD: `cherry-pick --no-commit` moves neither, a commit moves HEAD, a reset rewrites both and
+# empties the index. Some git versions also write ORIG_HEAD on `worktree add`; that is not something
+# to depend on, so it is set here.
+git -C "$INTEG_WT" update-ref ORIG_HEAD "$OBSERVED" 2>/dev/null || true
 
 # Apply EXACTLY ONE changeset onto live trunk. cherry-pick of a single-parent commit uses that
 # commit's own parent as the 3-way base — no rebase, no replay, no merge-base vs trunk.

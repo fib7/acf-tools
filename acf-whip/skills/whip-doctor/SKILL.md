@@ -1,6 +1,6 @@
 ---
 name: whip-doctor
-description: Backlog integrity check for ACF Whip, on every task-store backend (files, beads, multica, linear). Scans the task store and the git worktree registry for ~20 invariants (status/folder mismatch, collapsed task files, dangling or cyclic dependencies, missing/duplicate worktree slugs, orphaned worktrees, unknown agents, out-of-range Rejection Count, missing clean-checkout tokens, cross-slug glob overlap, stale in-progress). Reports FATAL/REPAIRABLE/WARN; --fix auto-repairs the REPAIRABLE class. Run it before /go, or any time the backlog looks inconsistent.
+description: Backlog integrity check for ACF Whip, on every task-store backend (files, beads, multica, linear). Scans the task store and the git worktree registry for ~20 invariants (status/folder mismatch, collapsed task files, dangling or cyclic dependencies, missing/duplicate worktree slugs, orphaned worktrees, roles that name no agent or role skill, out-of-range Rejection Count, missing clean-checkout tokens, cross-slug glob overlap, stale in-progress). Reports FATAL/REPAIRABLE/WARN; --fix auto-repairs the REPAIRABLE class. Run it before /go, or any time the backlog looks inconsistent.
 argument-hint: "[--fix]"
 allowed-tools:
   - Bash
@@ -47,7 +47,9 @@ Exit 0 when `ok=true` (no FATAL), exit 1 otherwise.
     (`doctor-unavailable`, `snapshot-unavailable`) and an unreadable backend. These abort the run,
     as they always have.
   - **Task-scoped**: one card is malformed. This covers dangling or cyclic dependencies, an
-    `Assigned Agent` with no agent file, unparseable frontmatter, a task file collapsed to bare
+    `Assigned Agent` that names no role (`unknown-agent`: neither an installed agent,
+    `.claude/agents/<role>.md`, nor a role skill, `.claude/skills/<role>/SKILL.md`; run
+    `/whip-add-skills` to write the skill, or reassign the task), unparseable frontmatter, a task file collapsed to bare
     Transition Log rows by a concurrent write, control bytes, two tasks deriving the same worktree
     slug, a duplicate whip key, the same task in two folders with no readable survivor, a
     code-mutating task with **no `Worktree:` slug and no id to derive one from** (with an id it is
@@ -99,9 +101,18 @@ Exit 0 when `ok=true` (no FATAL), exit 1 otherwise.
   reaped, so nothing you parked is destroyed, and you remove it by hand once you are sure),
   `orphaned-worktree-dirty` (no live task but uncommitted changes; never removed automatically),
   `duplicate-derived-slug` where one copy is accepted, `dup-folder-untracked`, `dirty-trunk-root`
-  (tracked files modified at the root outside the task store and `docs/cycles/`, so a specialist may
-  have escaped its worktree; plans are edited at the root by design and never count),
+  (tracked files modified at the root outside the task store and `docs/cycles/`, so a task's worker
+  may have escaped its worktree; plans are edited at the root by design and never count),
   `trunk-unpushed`, and `accepted-branchless-unverified`.
+
+  Two WARNs are about the repository's agents, not a task, so their task field is `(repo)`. Both
+  are reported on every backend, when `.claude/agents/` exists:
+  - `worker-not-installed`: there is no `.claude/agents/whippet.md`. A task whose role is a role
+    skill then runs on the runtime's default subagent instead of the `whippet` worker. Run
+    `/whip-init` to install it.
+  - `unused-agent`: `.claude/agents/workflow-architect.md` is installed. Since 3.7.0, `/go` runs the
+    shipped child harness without an architect, so nothing dispatches it. Delete it:
+    `git rm .claude/agents/workflow-architect.md`.
 
 **Ownership scope (worktree checks).** The doctor manages **only** worktrees in the branch
 namespace it owns, `<ACFW_BRANCH_PREFIX>/<slug>` (default `worktree/<slug>`, configurable in
@@ -129,4 +140,4 @@ applies the repairs, so the backlog keeps exactly one writer.
 
 ---
 
-**Last Updated**: 2026-09-29
+**Last Updated**: 2026-10-29

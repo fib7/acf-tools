@@ -726,8 +726,8 @@ cmd_status() {
   done
   if [ -z "$REPO_ROOT" ]; then
     [ $if_cycle = 1 ] && exit 0
-    card setup "this folder is not a git repository" "acf-whip keeps plans, tasks and integration in git, so nothing can run here" "git init, then /whip-init --with-specialists"
-    NEXT="/whip-init --with-specialists"; render "(no repository)"; exit 0
+    card setup "this folder is not a git repository" "acf-whip keeps plans, tasks and integration in git, so nothing can run here" "git init, then /whip-init"
+    NEXT="/whip-init"; render "(no repository)"; exit 0
   fi
   need_repo
   FOC=$(focus_stems); SCAN=$(scan_cycles)
@@ -750,12 +750,16 @@ cmd_status() {
   if [ -z "$SETUP" ]; then
     local uni spec=0 f
     uni=$(ls "$PLUGIN_ROOT/content/agent-patterns/universal/" 2>/dev/null | sed -n 's/-pattern\.md$//p')
-    for f in "$REPO_ROOT"/.claude/agents/*.md; do [ -e "$f" ] || continue; printf '%s\n' "$uni" | grep -qxF "$(basename "$f" .md)" || spec=$((spec + 1)); done
-    [ $spec -gt 0 ] || SETUP="no specialist agents in .claude/agents/ (none, or only the universal ones)"
+    # workflow-architect shipped as a universal agent until 3.7.0; an installed copy is unused, not a worker.
+    for f in "$REPO_ROOT"/.claude/agents/*.md; do [ -e "$f" ] || continue; [ "$(basename "$f" .md)" = workflow-architect ] && continue; printf '%s\n' "$uni" | grep -qxF "$(basename "$f" .md)" || spec=$((spec + 1)); done
+    # 3.7.0: the whippet worker runs every task whose role is a skill, so it alone is enough; a
+    # specialist agent (still honoured when a task names it) is the other way to have a worker.
+    [ -f "$REPO_ROOT/.claude/agents/whippet.md" ] && spec=$((spec + 1))
+    [ $spec -gt 0 ] || SETUP="no worker agent in .claude/agents/ (no whippet, and no specialist)"
   fi
   if [ -n "$SETUP" ]; then
-    card setup "set up acf-whip here: $SETUP" "nothing can be decomposed or built until the store and specialists exist" "/whip-init --with-specialists"
-    NEXT="/whip-init --with-specialists"; render "(setup)"; exit 0
+    card setup "set up acf-whip here: $SETUP" "nothing can be decomposed or built until the store and a worker exist" "/whip-init"
+    NEXT="/whip-init"; render "(setup)"; exit 0
   fi
 
   # Resolution without a pointer file: focus -> my approved-but-undecomposed -> my single draft.

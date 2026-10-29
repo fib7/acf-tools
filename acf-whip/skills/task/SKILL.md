@@ -7,8 +7,7 @@ allowed-tools:
   - Grep
   - Glob
   - Bash
-  - TodoWrite
-  - Task
+  - Agent
   - Workflow
   - mcp__perplexity__perplexity_search
   - mcp__context7__resolve-library-id
@@ -19,8 +18,17 @@ allowed-tools:
 # /task: decompose a scope into backlog tasks
 
 `/task` splits a scope into independent, atomic tasks that `/go` can run in parallel. It only
-orchestrates. It **never** implements anything: writing the code is the job of the specialists `/go`
-dispatches later.
+orchestrates. It **never** implements anything: writing the code is the job of the workers `/go`
+dispatches later, one per task, chosen by the task's role.
+
+**Roles.** Every task names a role in its `Assigned Agent` field. A role is an installed agent
+(`.claude/agents/<role>.md`), which `/go` runs as it is, or a role skill
+(`.claude/skills/<role>/SKILL.md`), which `/go` runs on the `whippet` worker with that skill loaded
+first. acf-whip's own `task-engineer`, `quality-reviewer` and `retro` are never roles: they do not
+implement. `/task` assigns only roles the project has, and uses `whippet` itself only when no role fits
+the work. With no roles at all it stops and points at `/whip-init`, which installs `whippet`
+(`--with-specialists` also writes role skills for the stack). `/whip-add-skills` adds role skills
+later.
 
 ## Usage
 
@@ -86,7 +94,8 @@ Do these in order:
    - `aborted: true` with `error`: the reference is not a cycle. Print `error` and `nextStep`, stop.
    - `aborted: true` with `defects`: the same as a free-text run (workflow step 3).
    - `aborted: true` with `reason` and no `stopReason` or `defects`: the check answered with something
-     the run could not use, or no specialist agents are installed. Print `reason` and `nextStep`
+     the run could not use, or the project has no roles (no agent in `.claude/agents/` and no role
+     skill in `.claude/skills/`; `nextStep` says to run `/whip-init`). Print `reason` and `nextStep`
      verbatim and stop. The run already released the lock it took.
    - `phase: "noop"`: every deliverable already has tasks. Say so and print `nextStep`.
    - `phase: "complete"`: report as for free text, plus the `cycle` block: `cycle.decomposed` (the
@@ -303,7 +312,7 @@ Before you create any task, read `docs/acf/style/task-descriptions.md` and hold 
 
 - Function or method implementations
 - Algorithm pseudocode
-- Step-by-step HOW instructions (the specialist decides HOW)
+- Step-by-step HOW instructions (the implementer decides HOW)
 - Vague words: "comprehensive", "robust", "enhance", "optimize"
 - Code snippets longer than 2-3 lines (signatures and shapes only)
 
@@ -417,6 +426,21 @@ For each task, define:
 - **WHY**: the business value or user impact
 - **CONSTRAINTS**: performance, security, compatibility requirements
 - **OUT OF SCOPE**: what not to do (mandatory)
+- **ROLE**: the project's role whose skill or agent matches the work
+
+List the roles first. They are the installed agents that implement work plus the role skills;
+acf-whip's own `task-engineer`, `quality-reviewer` and `retro` never implement a task, so they are not
+roles:
+
+```bash
+ls -1 .claude/agents/*.md 2>/dev/null | sed -E 's#.*/##; s#\.md$##' | grep -vxE 'task-engineer|quality-reviewer|retro'
+ls -1d .claude/skills/*/SKILL.md 2>/dev/null | sed -E 's#/SKILL\.md$##; s#.*/##'
+```
+
+If both print nothing, stop: there is nothing `/go` could run a task on. Tell the user to run
+`/whip-init`. Otherwise read each role's agent file or `SKILL.md` to learn what it is for, and give
+every task the role that fits. Use `whippet` only when no role fits. Never invent a role name: the
+doctor rejects a role that names neither an installed agent nor a role skill (`unknown-agent`).
 
 Leave out:
 - HOW to implement it
@@ -435,54 +459,33 @@ Before you spawn any agent, check each task:
 
 Revise any task that fails before you go on.
 
-### Step 5: One TodoWrite call for all tasks
+### Step 5: List the tasks you will create
 
-Create a todo for every task in a single TodoWrite call:
+Print the full list once, before you spawn anything, so the user sees the whole plan in one place:
 
-```javascript
-TodoWrite({
-  todos: [
-    {
-      content: "Create backlog task: User authentication API with JWT tokens",
-      status: "pending",
-      activeForm: "Creating backlog task for user authentication"
-    },
-    {
-      content: "Create backlog task: User profile management endpoints",
-      status: "pending",
-      activeForm: "Creating backlog task for user profile management"
-    },
-    {
-      content: "Create backlog task: Password reset flow with email verification",
-      status: "pending",
-      activeForm: "Creating backlog task for password reset"
-    },
-    {
-      content: "Verify task dependencies and uniqueness",
-      status: "pending",
-      activeForm: "Verifying task dependencies"
-    }
-  ]
-})
+```
+Tasks to create:
+  1. User authentication API with JWT tokens (go-engineer)
+  2. User profile management endpoints (go-engineer)
+  3. Password reset flow with email verification (go-engineer)
+  4. Verify task dependencies and uniqueness
 ```
 
-**Format**:
-- `content`: "Create backlog task: {precise-deliverable-description}"
-- `status`: "pending"
-- `activeForm`: "Creating backlog task for {specific-component}"
-
-End the list with one todo for the dependency check.
+One line per task: the precise deliverable, then its role in parentheses. End the list with the
+dependency check.
 
 ### Step 6: Spawn task-engineer agents in parallel
 
-Launch one task-engineer agent per task, all in **one message** with several Task calls:
+Launch one task-engineer agent per task, all in **one message** with several Agent calls
+(`subagent_type: task-engineer`):
 
 ```markdown
-Task 1: task-engineer for User Authentication
-Task 2: task-engineer for User Profile Management
-Task 3: task-engineer for Password Reset Flow
-Task 4: task-engineer for Dependency Verification
+Agent 1: task-engineer for User Authentication
+Agent 2: task-engineer for User Profile Management
+Agent 3: task-engineer for Password Reset Flow
 ```
+
+The dependency check (Step 7) runs after these return, not alongside them.
 
 Prompt each agent with this template:
 
@@ -513,7 +516,8 @@ Prompt each agent with this template:
 - Follow task-descriptions.md style guide (WHAT/WHY only, max 2-3 line snippets)
 - Use task template from task-template.md
 - Set priority: {priority-level}
-- Assign to: {specialist-agent}
+- Assigned Agent: {role} — one of this project's roles (an installed agent or a role skill, from
+  Step 3); `whippet` only when no role fits
 - Identify dependencies: {task-ids or "none"}
 - **Worktree**: {kebab-case-slug} — REQUIRED for code-mutating tasks; tasks touching the same
   surface SHARE a slug; use literal "none" ONLY for research/docs-only tasks. An empty `Worktree:`
@@ -650,7 +654,7 @@ function authenticateToken(req, res, next) {
 4. Configure JWT_SECRET in .env
 ````
 
-This tells the specialist how to build it, in 50+ lines of code.
+This tells the implementer how to build it, in 50+ lines of code.
 
 ### Good: WHAT and WHY only
 
@@ -674,7 +678,7 @@ API authenticates users and issues JWT tokens.
 - [ ] Tests cover all scenarios
 ```
 
-The specialist knows what to build and why, and decides how.
+The implementer knows what to build and why, and decides how.
 
 ---
 
@@ -683,8 +687,8 @@ The specialist knows what to build and why, and decides how.
 - You read the style guide.
 - Research is done: Perplexity, plus Figma and Context7 as needed.
 - The scope is split into atomic tasks.
-- Every task passed the style check.
-- TodoWrite was called once, with all tasks.
+- Every task passed the style check, and names one of the project's roles.
+- The task list was printed once, before any agent was spawned.
 - The task-engineer agents were spawned in parallel, in one message.
 - The dependency verification agent ran after the tasks were created.
 - The command exited without implementing anything.
@@ -696,9 +700,10 @@ The specialist knows what to build and why, and decides how.
 | Don't | Do instead |
 |---|---|
 | Start coding, writing tests or running builds | Delegate to task-engineer agents and exit |
-| Spend hours researching implementation details | Spend 5-10 minutes on the scope; specialists work out the details |
+| Spend hours researching implementation details | Spend 5-10 minutes on the scope; implementers work out the details |
 | Split one feature into database, API and test tasks | One logical feature, one task |
-| Tell specialists which libraries, patterns or approaches to use | Define what to build, why, and the constraints |
+| Tell implementers which libraries, patterns or approaches to use | Define what to build, why, and the constraints |
+| Assign a role the project does not have | Pick from the installed agents and role skills; `whippet` when none fits |
 
 ---
 
@@ -729,16 +734,21 @@ Step 4: Validating against style guide...
 ✓ Binary, testable criteria
 ✓ Max 2-3 line code snippets
 
-Step 5: Creating todos...
-✓ TodoWrite: 4 tasks (3 features + 1 verification)
+Step 5: Tasks to create:
+  1. User authentication API (go-engineer)
+  2. User profile management (go-engineer)
+  3. Password reset flow (go-engineer)
+  4. Verify task dependencies and uniqueness
 
 Step 6: Spawning task-engineer agents (parallel)...
 → Agent 1: Creating backend-001-user-auth-api.md
 → Agent 2: Creating backend-002-user-profile-mgmt.md
 → Agent 3: Creating backend-003-password-reset-flow.md
-→ Agent 4: Verifying dependencies
 
 [Agents execute in parallel...]
+
+Step 7: Verifying dependencies...
+→ Agent 4: task-engineer checking the new tasks
 
 ✅ Task decomposition complete!
 

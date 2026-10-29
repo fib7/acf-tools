@@ -28,7 +28,6 @@ phase6-worktree-codeonly
 phase8-lpcas-integrate
 phase9-store-conformance
 phase9-dispatcher
-phase10-validate-child
 phase11-checkout-reentrancy
 phase12-multica-transition-log
 phase13-integration-mode
@@ -44,6 +43,8 @@ phase21-spec-tools
 phase21-gaptrap-driver
 phase22-cycle-e2e
 phase23-autopilot
+phase24-migrate-agents
+phase24-evidence-fields
 $OPTIONAL
 "
 SUITES_MJS="
@@ -61,6 +62,9 @@ phase16-gate-legibility
 phase17-template-drift
 phase20-task-plan
 phase21-spec-task
+phase24-roles
+phase24-review-skip
+phase24-resolve-probe
 "
 
 TOTAL_PASS=0 TOTAL_FAIL=0 FAILED_SUITES="" SKIPPED=""
@@ -142,7 +146,7 @@ for f in workflows/whip-go.workflow.js workflows/whip-task.workflow.js; do
     printf '  %-34s FAIL  (does not compile)\n' "$(basename "$f")"; STATIC_FAIL=1
   fi
 done
-for b in skills/lib/bin/acfw-child-scaffold skills/lib/bin/acfw-child-validate skills/lib/bin/acfw-child-ledger; do
+for b in skills/lib/bin/acfw-child-scaffold skills/lib/bin/acfw-child-ledger skills/whip-add-skills/bin/migrate-agents.sh; do
   if [ -x "$b" ] && bash -n "$b" 2>/dev/null; then
     printf '  %-34s ok    (syntax + executable)\n' "$(basename "$b")"
   else
@@ -316,11 +320,6 @@ if [ -z "$BYPATH" ]; then
 else
   printf '  %-34s FAIL  (invoke via skills/lib/bin/acfw-store doctor)\n' 'doctor-entrypoint'
   printf '%s\n' "$BYPATH" | sed 's/^/      /'; STATIC_FAIL=1
-fi
-if node --check skills/lib/bin/acfw-child-validate.mjs 2>/dev/null; then
-  printf '  %-34s ok    (syntax)\n' 'acfw-child-validate.mjs'
-else
-  printf '  %-34s FAIL  (syntax)\n' 'acfw-child-validate.mjs'; STATIC_FAIL=1
 fi
 if command -v jq >/dev/null 2>&1; then
   BADJSON=""

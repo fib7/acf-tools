@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# clean-checkout.sh — concurrency primitive for ACF specialist agents.
+# clean-checkout.sh — concurrency primitive for acf-whip workers (whippet, or an installed specialist agent).
 #
 # Usage: clean-checkout.sh [--slug SLUG] <TASK_FILE>
 #   TASK_FILE: absolute path to the task markdown — the live .backlog/ document (files store)

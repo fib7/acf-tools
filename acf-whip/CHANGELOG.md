@@ -2,6 +2,162 @@
 
 All notable changes to acf-whip. The format loosely follows Keep a Changelog.
 
+## 3.7.0: whippet workers load role skills; the per-task architect is gone
+
+Most of a `/go` run's subagents did work one agent could do with the right context loaded. Each task
+ran under a specialist agent chosen by its domain, a workflow-architect agent wrote a harness for it,
+a validator checked that harness, and two reviewers read the same diff. 3.7.0 keeps the subagents that
+earn their cost: per-task workers (parallel, one worktree each, heavy on tokens), the fresh-context
+reviewer and the autopilot judge. It folds the rest into skills, the shipped harness, or a single
+review.
+
+### Changed
+
+- **Role skills replace specialist agents, and a generic worker runs them.** A task's role (the
+  `Assigned Agent` field, or `assignee`/`whip_agent` on the other stores; the label is unchanged) now
+  names an installed agent or a **role skill**, `.claude/skills/<role>/SKILL.md`. A role that is a
+  skill runs on **`whippet`**, a new universal agent: it owns one task end to end, reads the plan's goal
+  and deliverables when the task names a cycle plan, loads the role skill first (with a `Read` fallback
+  when the Skill tool is unavailable), loads other skills only when the work calls for them, and is the
+  only writer in its worktree. It spawns subagents only for read-only work that would flood its
+  context. Role-skill templates live in `content/skill-patterns/` (backend, frontend, infrastructure,
+  data, devops), with the same names the specialist agents had, so existing tasks and `/go frontend
+  tasks only` filters keep resolving. The data template, which no installer used before, is written by
+  `/whip-add-skills`, detected (Dagster, Airflow) or named with `--data=`; `/whip-init`'s detector has
+  no data signal, so it does not write one. The data and infrastructure skills have fixed names,
+  `data-engineer` and `infrastructure-engineer`, which both installers now use.
+- **Installed agents keep working.** When a role names an installed agent, `/go` dispatches that
+  agent exactly as before, and an agent wins over a skill of the same name. `/whip-add-skills
+  --migrate` converts each agent named like an acf-whip specialist (`*-engineer`, `devops`), or
+  exactly the agents you name, from `.claude/agents/<n>.md` into `.claude/skills/<n>/SKILL.md` (body
+  kept, frontmatter reduced to `name`, `description`, `user-invocable: false`), deletes the agent file
+  and commits nothing. Any other agent is reported and left alone, since it may serve the project
+  outside acf-whip. It never converts whip's process agents, an agent file git does not track (its
+  deletion could not be undone) or one whose frontmatter never closes, and never overwrites an existing
+  skill. The skill always shows a `--dry-run` and asks before converting.
+- **`/whip-add-agents` became `/whip-add-skills`.** It writes role skills, their manifests and the
+  quality-gate docs, and takes a bare `devops` argument for the one role no detected stack produces.
+  `/whip-add-agents` remains for one release as a pointer.
+- **`/whip-init` installs `whippet`** and no longer installs `workflow-architect`.
+  `--with-specialists` keeps its name and writes role skills. The `/whip` setup gate passes when
+  `whippet` or any specialist agent is installed, and its NEXT line is `/whip-init`.
+- **`/task` offers roles, not just agents.** Discovery lists installed agents and project role skills,
+  the plan gate accepts either, the conventions recon reads both, and the planner uses `whippet` itself
+  only when no role fits. acf-whip's own agents that never implement (`task-engineer`,
+  `quality-reviewer`, `retro`) are no longer offered: on a fresh project they were most of the list,
+  and a code task assigned to one produced nothing and spent its rejection lives. `/task` aborts only
+  when no role exists at all.
+- **The per-task workflow-architect is removed.** Every unit used to run a harness an architect agent
+  wrote into four regions of a locked skeleton, checked by a 20-check validator, with up to two amend
+  rounds. The architect cost one session-model agent per unit and the validator a second, mostly to
+  arrive at the shipped default. Now the bootstrap scaffolds one harness per kind per run
+  (`.acfwhip/run/child/_default/<kind>.workflow.js`) and every unit runs it with its own args. The
+  impl body is the same five stages: checkout, implement, a bounded gate loop, an adversarial diff
+  review, verify. The stage ledger, the scout and the replay of completed stages on re-dispatch are
+  unchanged. A harness that throws now falls back to single-agent dispatch once, after its in-flight
+  work is committed as WIP. Every unit of a kind runs the same file, so a script defect in it (a
+  `TypeError`, an undefined name, an invalid schema) turns that kind off for the rest of the run
+  instead of being paid for on every unit. Deleted: the architect prompt and harness menu, `acfw-child-validate` and
+  `acfw-child-validate.mjs`, `content/agent-patterns/universal/workflow-architect-pattern.md`, the amend
+  loop, `args.maxAmend`, the architect's dependency-missing refusal, and the `architect` model tier.
+  `acfw-child-scaffold` now fills the workflow `meta`, so its output runs as is.
+- **Conflict resolution runs one resolver.** The default resolve body fanned out one shell-tier
+  analyst per conflicted file and a shell-tier stager: merge reasoning on the cheapest model, split
+  across agents that never saw each other's files. It now runs one stage on the task's resolved role,
+  and the locked verify-resolve probe still decides whether the conflict is resolved. The resolver
+  prompt (harness or single agent) also tells it to load the role skill of the role the integrator
+  reports, which is the task's own.
+- **One review per accepted diff, when a gate is configured.** `acfw-store info` now reports
+  `ACFW_GATE_CMD` as `gateCmd`, `/go` passes it in, and the bootstrap bakes it into every task harness,
+  whose gate stage then runs exactly that command (`escalation.gateConfigured` says whether it did).
+  The gate and adversarial stages each report the commit they ran on. When the configured gate passed
+  on a commit, the adversarial stage ran as `quality-reviewer` and accepted that same commit, and it is
+  the commit the harness returns, `/go` skips its separate review and accepts the task with a note
+  naming the commit. It still probes the clean-checkout token first. Everything else reviews as
+  before: no configured gate (the gate stage then picks the checks itself, which is not evidence
+  enough to drop a review), a fix after the review, a verify-stage commit, a gate result replayed
+  from an older ledger, single-agent dispatch, a non-code task, or the review panel switched on.
+- **Run report.** `escalation` is now `{enabled, reviewEnabled, childRuns, fellBack, stagesReplayed,
+  reviewSkipped, faults}` (gone: `authored`, `amended`, `preflightRejected`, `refused`, `shallow`), the
+  new `roles` block reports the worker and the role counts, `workflowArchitectInstalled` is gone, and
+  `agentsByTier` has no `architect` tier.
+- **Doctor.** `unknown-agent` fires only when a role names neither an installed agent nor a role
+  skill. Two new repo-scoped advisories: `worker-not-installed` (no `.claude/agents/whippet.md`) and
+  `unused-agent` (an installed `workflow-architect.md`).
+- **`TodoWrite` is out of the whip skills.** Current Claude Code disables it by default, and the task
+  tools that replaced it are on by default only for older models, so `/go`, `/task`, `/research` and
+  `/whip-add-skills` no longer list it or tell the model to call it.
+
+### Fixed
+
+- **An accepted task whose evidence repeated a metadata label was never integrated, and the run said
+  complete.** Found by the 3.7.0 live smoke run. A worker writes its evidence into the task file, and
+  the evidence it wrote included `- **Worktree**: \`.worktree/add-fn\` on branch \`worktree/add-fn\``.
+  `integrate-lpcas.sh` joined every `Worktree` line into one slug that no branch had, published no
+  candidate and exited 4, which `/go` reads as "nothing to integrate". The scanner's batched
+  accepted-task pass let the last `Worktree`, `ID` and `Integrated-At` line win, so the task looked
+  branchless, counted as terminal, and the run reported `complete`. The doctor's accepted-task pass had
+  the same defect: an evidence line such as `- **Integrated-At**: not yet` made an un-integrated
+  dependency read as integrated and hid `cross-slug-dep-not-integrated`. Both now take the first labelled
+  line, as every other field reader already did. The defect predates 3.7.0: any worker that copied a
+  label into its evidence hit it.
+- **The conflict resolver was not told to load the task's role skill.** The integrator always reports
+  the task's `Assigned Agent` as the resolver, so the role-skill line has to come from that role (and
+  `integrate-lpcas.sh` now reads `Assigned Agent` from the first labelled line too).
+- **A harness conflict resolution could never pass its own check.** The resolve harness's locked
+  probe required `CHERRY_PICK_HEAD`, which a conflicting `git cherry-pick --no-commit` (the only pick
+  the integrator makes) does not create. Every harness resolution therefore reported "not resolved",
+  skipped `--post-resolver`, and the conflict was resolved a second time by the single-agent resolver
+  on the next pass. The integrator now sets its worktree's `ORIG_HEAD` to the tip it started from,
+  and the probe checks that HEAD still equals it, which catches the commit it was meant to catch. Found by the 3.7.0 live run with two tasks editing one line; it dates from
+  3.2.0, and costs more now that every conflict takes the harness.
+- **A task whose implementation commit outlived its ledger entry stalled for good.** The scout
+  replays a stage known only from its `ACFW-Stage:` trailer as a bare marker with no result, and the
+  harness read the missing transition as `none`. Every later dispatch with the same attempt key then
+  replayed `none` with zero agents, and a `none` never falls back or rolls the attempt key. The
+  harness now continues such a task to its gates and verify stage, which check the branch itself.
+  Found by an independent review of this release; it dates from 3.2.0.
+- **`/task` no longer dies when `task-engineer` is not installed.** Its planners, judge, critic,
+  authors and repair round dispatch `task-engineer` by name, and the runtime throws on an agent type it
+  does not have, ending the run. 3.7.0 lets a project through the setup gate with only `whippet`
+  installed, so `/task` now runs those stages on the default subagent when `task-engineer` is missing,
+  and says so once. Found by the 3.7.0 live run.
+- `/go` put a task's role straight into `agentType`, unchecked, so a role naming no installed agent
+  made the runtime throw. Dispatch, the child harness and the conflict resolver now resolve the role
+  first.
+- The bootstrap's model routing read any line that started with `model:`, body text included. It now
+  reads the frontmatter only.
+- The CLAUDE.md section `/whip-init` writes claimed a pre-tool-use hook that only accepts code changes
+  from specialists. No such hook exists (acf-whip ships a SessionStart and a Stop hook); the line now
+  says what `/go` actually enforces.
+
+### Upgrading
+
+- Run `/whip-init` to install `whippet`, or copy
+  `content/agent-patterns/universal/whippet-pattern.md`'s template into `.claude/agents/whippet.md`.
+  Without it, a task whose role is a skill runs on the runtime's default subagent, and the doctor says
+  so.
+- To move to role skills, run `/whip-add-skills --migrate --dry-run`, then without `--dry-run`, and
+  review the result before committing. Until you do, your specialist agents keep running exactly as
+  before.
+- Delete `.claude/agents/workflow-architect.md` if you have one: nothing dispatches it any more.
+
+### Tests
+
+- `phase11-escalation` is rebuilt around the shipped harness: no architect or validator prompt may
+  appear, one harness per kind, a throw falls back once, role routing end to end, the review skip and
+  each case that still reviews, and the resolver's role.
+- New `phase24-roles` (resolveRole, the wiring, the frontmatter-only model read run through the real
+  awk), `phase24-review-skip` (the real scaffolded harness's verdict reporting, and
+  `harnessAcceptHolds`), `phase24-migrate-agents` (conversion, safety, idempotence, and the doctor
+  accepting a skill role) and `phase24-evidence-fields` (an accepted task whose evidence repeats its
+  labels is scanned as a candidate and integrates; it fails on 3.6.2) and `phase24-resolve-probe` (the
+  real resolve harness against a real `--no-commit` conflict made by the real integrator, then
+  `--post-resolver`).
+- `phase10-validate-child` is deleted with the validator. `phase5-streaming`, `phase17-template-drift`,
+  `phase19-routing`, `phase2-scheduler`, `phase20-cycle` and `phase20-task-plan` follow the changes;
+  the `phase20` goldens were regenerated for the role wording, which is the only free-text change.
+
 ## 3.6.2: open source under Apache-2.0
 
 - **Relicensed under the Apache License 2.0.** acf-whip was proprietary and view-only; you can now

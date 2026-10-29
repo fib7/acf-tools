@@ -103,7 +103,7 @@ Capability flags: `snapshot-enriched`, `snapshot-only`, `stage`, `update-field`,
 `commitsToGit` = state writes produce trunk commits (files: true).
 
 ### `snapshot [--digest] [--counts-only] [--mode default|override]`
-One BacklogSnapshot JSON object. Adapter-owned fields per task: `stem`, `id`, `backendId` (optional: the backend's own identifier for the task, such as a Linear `ENG-123` or a multica issue identifier; seed resolution matches it, see above), `folder` (whip state), `status`, `slug` (worktree), `agent`, `priority`, `deps[]` (stems), `touchesGlobs[]`, `rejectionCount` (number), `blockCount` (number), `lastTransitionTs` (`YYYY-MM-DD HH:MM:SS` UTC), `hasCleanCheckoutToken` (bool, or `null` when the adapter could not read it; see [the token rules](#log-event-and-the-clean-checkout-token)), plus top-level `counts{<state>:n,...}` and `generatedAt`. `--digest`/`--counts-only`/`--mode` may be treated as hints (a full snapshot is always acceptable).
+One BacklogSnapshot JSON object. Adapter-owned fields per task: `stem`, `id`, `backendId` (optional: the backend's own identifier for the task, such as a Linear `ENG-123` or a multica issue identifier; seed resolution matches it, see above), `folder` (whip state), `status`, `slug` (worktree), `agent` (the task's role, stored as `Assigned Agent`: the name of an installed agent or a role skill; the adapter stores and returns it verbatim, and `/go` decides at dispatch what runs it), `priority`, `deps[]` (stems), `touchesGlobs[]`, `rejectionCount` (number), `blockCount` (number), `lastTransitionTs` (`YYYY-MM-DD HH:MM:SS` UTC), `hasCleanCheckoutToken` (bool, or `null` when the adapter could not read it; see [the token rules](#log-event-and-the-clean-checkout-token)), plus top-level `counts{<state>:n,...}` and `generatedAt`. `--digest`/`--counts-only`/`--mode` may be treated as hints (a full snapshot is always acceptable).
 
 An entry MAY carry `"slim": true` to mark it a **dependency-resolution stub** rather than a task
 record. The `files` scanner emits terminal accepted tasks this way: it keeps only what
@@ -185,7 +185,7 @@ one out would leave it stuck for good and its dependent could never dispatch.
 ```json
 {"stem":"...","folder":"<whip-state>","fields":{"id":"...","status":"...","priority":"...","agent":"...","worktree":"...","pr_group":"...","touches_globs":"...","dependencies":"...","rejection_count":0,"block_count":0},"body":"..."}
 ```
-`body` is present only with `--body`. `--materialize DIR` writes a full task document to `DIR/<key>.md` and prints that path instead of JSON. That is how specialists and `clean-checkout` get a spec file on non-files backends (files prints the real root path). A materialized document MUST contain the current metadata bullets, the body, **and the stored audit trail**: every `log-event` row and `comment`, verbatim. Adapters that already keep rows in the document (files, multica) satisfy this inline through the `## Transition Log` table; anything held outside the document is appended oldest-first under a heading of the adapter's choice (`## Store Comments`, `## Store Audit Trail`). Review depends on it: the quality-reviewer's auto-reject greps the refreshed materialized document for the `| clean-checkout | ok |` token that `log-event` recorded, wherever it lives.
+`fields.agent` is the same role as the snapshot's `agent`. `body` is present only with `--body`. `--materialize DIR` writes a full task document to `DIR/<key>.md` and prints that path instead of JSON. That is how task workers and `clean-checkout` get a spec file on non-files backends (files prints the real root path). A materialized document MUST contain the current metadata bullets, the body, **and the stored audit trail**: every `log-event` row and `comment`, verbatim. Adapters that already keep rows in the document (files, multica) satisfy this inline through the `## Transition Log` table; anything held outside the document is appended oldest-first under a heading of the adapter's choice (`## Store Comments`, `## Store Audit Trail`). Review depends on it: the quality-reviewer's auto-reject greps the refreshed materialized document for the `| clean-checkout | ok |` token that `log-event` recorded, wherever it lives.
 
 ### `create [--folder pending] [--file PATH | stdin] [--stem KEY] [--set Field=Value]...`
 Ingest one task document. Key = `--stem` or the `--file` basename. Duplicate key → exit 4 (never upsert). `--set` overrides a metadata field after parsing (e.g. `--set 'Dependencies=a, b'`). Two optional fields are honored where the backend has them natively, read from the `- **Parent**:` and `- **Stage**:` bullets or `--set Parent=`/`--set Stage=`. `Parent` names another task by its **whip key**. The adapter resolves it to the native issue and fails with exit 3 if it cannot, so the parent must already exist in the store. multica passes it as `issue create --parent`; linear sends it as `parentId` on `issueCreate`. `Stage` is a positive integer that only multica maps (`--stage`); anything else is dropped silently. beads and files ignore both. Returns `{"key":"..."}`.
@@ -274,9 +274,10 @@ dispatcher merges in the generic graph/git checks.
 read-modify-write counter bumps inside `transition` are acceptable, and `atomic-claim` remains an
 optional capability for future parallel *writers*.
 
-**Nothing else is.** /go dispatches specialists with `parallel()`, and each one runs
-`read --materialize` on its own and, through `clean-checkout.sh`, `log-event`. So `read`, `log-event`
-and `comment` **are invoked concurrently, by design**. An adapter must therefore:
+**Nothing else is.** /go dispatches task workers (the `whippet` worker, or the installed agent a
+task's role names) with `parallel()`, and each one runs `read --materialize` on its own and, through
+`clean-checkout.sh`, `log-event`. So `read`, `log-event` and `comment` **are invoked concurrently, by
+design**. An adapter must therefore:
 
 - be safe under concurrent invocation of those subcommands, and
 - **never block indefinitely** waiting for a backend lock. Bound the wait and exit `99` (transient).

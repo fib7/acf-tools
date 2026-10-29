@@ -1,7 +1,10 @@
-# DevOps Agent Manifest Pattern
+# DevOps Role Manifest Pattern
 
-Pattern for `docs/agents/devops.md`. Unlike the specialist patterns, its Priority 1 and 2 lists are
-not fixed: build them from the docs that exist in the project, as described below the template.
+Pattern for `docs/agents/devops.md`, the manifest behind the `devops` role. The role skill
+`.claude/skills/devops/SKILL.md` points the `whippet` worker here; a project that still has an installed
+`.claude/agents/devops.md` runs that agent instead, and the agent reads this same file. Unlike the
+backend, frontend, data and infrastructure manifest patterns, its Priority 1 and 2 lists are not fixed:
+build them from the docs that exist in the project, as described below the template.
 
 ## Template Variables
 
@@ -21,13 +24,13 @@ not fixed: build them from the docs that exist in the project, as described belo
 
 ## Agent Identity
 
-**Role**: DevOps, deployment, and monitoring specialist
+**Role**: DevOps, deployment, and monitoring
 
 **Technology Focus**: {LOCAL_ORCHESTRATION}, {DEPLOYMENT_TARGET}, {MONITORING_STACK}, CI/CD
 
 **Scope**: {LOCAL_ORCHESTRATION} orchestration, production deployment, monitoring stack, troubleshooting, CI/CD pipelines
 
-**Out of Scope**: K8s manifests → k8s-engineer | Application code → specialists
+**Out of Scope**: K8s manifests → the k8s or infrastructure role | Application code → the application roles
 
 ---
 
@@ -47,7 +50,7 @@ not fixed: build them from the docs that exist in the project, as described belo
 
 **IS**: {LOCAL_ORCHESTRATION}, deployment workflows, monitoring ({MONITORING_STACK}), troubleshooting, CI/CD
 
-**NOT**: K8s manifests → k8s-engineer | Application logic → specialists
+**NOT**: K8s manifests → the k8s or infrastructure role | Application logic → the application roles
 
 ---
 
@@ -166,7 +169,7 @@ ops/scripts/health_check.sh
 **For Kubernetes**:
 ````markdown
 ```bash
-# K8s validation (delegates actual manifests to k8s-engineer)
+# K8s validation (the k8s or infrastructure role writes the manifests)
 kubectl apply --dry-run=client -f k8s/
 
 # Health checks
@@ -192,13 +195,13 @@ act -l
 
 ## Agent Identity
 
-**Role**: DevOps, deployment, and monitoring specialist
+**Role**: DevOps, deployment, and monitoring
 
 **Technology Focus**: docker-compose, kubernetes, prometheus-grafana, CI/CD
 
 **Scope**: docker-compose orchestration, production deployment, monitoring stack, troubleshooting, CI/CD pipelines
 
-**Out of Scope**: K8s manifests → k8s-engineer | Application code → specialists
+**Out of Scope**: K8s manifests → the k8s or infrastructure role | Application code → the application roles
 
 ---
 
@@ -226,7 +229,7 @@ act -l
 
 **IS**: docker-compose, deployment workflows, monitoring (prometheus-grafana), troubleshooting, CI/CD
 
-**NOT**: K8s manifests → k8s-engineer | Application logic → specialists
+**NOT**: K8s manifests → the k8s or infrastructure role | Application logic → the application roles
 
 ---
 

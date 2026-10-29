@@ -5,8 +5,7 @@
 # A workflow script has NO filesystem and NO Node API, so it cannot record its own progress. The stage's
 # own AGENT writes the ledger entry, driven by the locked prompt rule the skeleton prepends to every
 # stage. That indirection is exactly what makes the record survive (a) the child script throwing, and
-# (b) the architect rewriting that script during an amend — native workflow resume caches only an
-# UNCHANGED agent prefix, so an edited script would replay nothing.
+# (b) a later re-dispatch of the task in a new /go run, whose native workflow resume cache is gone.
 #
 # ORDERING GUARANTEE (payload before marker)
 # The payload file is copied BEFORE the ledger line is appended. A crash between the two therefore

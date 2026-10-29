@@ -2,11 +2,13 @@
   "_comment": "sha256 of every version of each managed artifact this plugin has shipped. A consumer copy matching any of these is unedited-and-stale, so it is safe to refresh; one matching none was edited by hand and is never overwritten. Regenerate with skills/lib/bin/acfw-gen-digests.sh.",
   "artifacts": {
     "content/style/task-descriptions.md": [
+      "23254a6cd276d888c1b8861b571f48d3c63e0a35b82a082289801a2f6d4f9a91",
       "d47d0f1c7587d3cd54feb96028164ed521ea48ee729b8f87fd51e0f69297992b",
       "05b261d474525d0210fb5c59469d70a5a0bef35dbd85a9e177c3dce41b3ba2b5",
       "0c4b92a40d193c235b1a138fe9e22d8a9e9b95576203d11235d2c0f9836ef67d"
     ],
     "content/backlog/task-template.md": [
+      "d31fab2b9d7a256463645576cc4dbd9b99a0156a5f9f391917c214917da5766b",
       "f8d5fba067cefb98a4144e211b8064ce0db2b9908298b002dcb944014a472f7f",
       "928fa84efdf4f5cab2df817780c751154472f502b1ca2dfba6317c251ebd76d4",
       "ca4b3605783e036fa428a5101731f55b619467b43ca602be924235f35eec52ed",
@@ -21,6 +23,7 @@
       "088b535a6dc93a76ac5b243a0ebea130241f497d7cddf07e06a62207f9b05a03"
     ],
     "content/backlog/workflow.md": [
+      "12f94177621d0374969cee49713ce2e62477492221a0e9589e7dacbf3f091b37",
       "b481be738e0981b818fc6a6f737c72b37095ef362f511847d2e9c5042311ae3d",
       "19d4d8d3d2c6002f3e4345aa39a853fdd578aba66a499f80853d0bc8c9fcf515",
       "1f8d49875f881c2d261fd43f2d43644d063799f2c6717753dd76be535a1eb2c3",
@@ -45,6 +48,7 @@
       "19c4056408e7ee83e4515582738df0c55ecf8b8af30e8818342435fa256e6cab"
     ],
     "content/backlog/recovery-runbook.md": [
+      "58e522a85f2804b1f17a8c54f5d16364a0d11a8d7b102f466dbc437becd04d84",
       "c5de7fc8c0f36375d4c4ad5f009ee4da45a27e80b3c970a3ecfd9895af0777e3",
       "515fd4d8f450cbc97794d3b7b7127beb252edddc36376a55322653bdd7af8dac",
       "2d61385ac54f7cb69ff727045a4936eb8f25f34a9ee4b517ea33a9ff60146fb2",

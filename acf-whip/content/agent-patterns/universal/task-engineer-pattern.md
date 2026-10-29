@@ -7,15 +7,22 @@ This template creates the task-engineer agent implementation for `.claude/agents
 - `{priority_system}`: `3-level` or `5-level`
 - `{backend_stack}`: go, python, nodejs, rust
 - `{frontend_stack}`: react, nextjs, vue
-- `{backend_agent}`: go-engineer, python-engineer, nodejs-backend-engineer
-- `{frontend_agent}`: react-engineer, nextjs-engineer, vue-engineer
+- `{backend_role}`: go-engineer, python-engineer, nodejs-engineer
+- `{frontend_role}`: react-engineer, nextjs-engineer, vue-engineer
 - `{database_stack}`: postgresql, mongodb, mysql
 - `{infrastructure}`: kubernetes, docker, aws
-- `{devops_agent}`: devops, k8s-engineer, infrastructure-engineer
-- `{database_agent}`: database-engineer, data-engineer
-- `{test_agent}`: test-engineer, qa-engineer
-- `{has_data_stack}`: true/false (for data-engineer, ml-ops-engineer)
-- `{has_event_stack}`: true/false (for event-engineer, temporal-engineer)
+- `{devops_role}`: devops, infrastructure-engineer, k8s-engineer
+- `{database_role}`: data-engineer, database-engineer
+- `{test_role}`: test-engineer, qa-engineer
+- `{data_role}`: data-engineer, ml-ops-engineer
+- `{event_role}`: event-engineer, temporal-engineer
+- `{has_data_stack}`: true/false (adds the data row)
+- `{has_event_stack}`: true/false (adds the event row)
+
+Every `{*_role}` value is a **role** the project has: an installed agent (`.claude/agents/<role>.md`)
+or a role skill (`.claude/skills/<role>/SKILL.md`). Fill each one with a name that exists, and leave
+out a conditional row when the project has no role for it. A row that names a missing role sends tasks
+to a name the doctor rejects (`unknown-agent`).
 
 ## Agent Implementation Template
 
@@ -54,7 +61,7 @@ Before you start any task, you must:
 Read and enforce `docs/acf/style/task-descriptions.md`. Every task description must be:
 
 - **Binary**: "API validates token", not "improve validation"
-- **WHAT/WHY only, never HOW**: the specialist decides the implementation
+- **WHAT/WHY only, never HOW**: whoever implements the task decides how
 - **Light on code**: snippets of 2-3 lines at most, signatures and shapes only
 - **Testable**: "Returns 401 for missing token"
 - **Specific**: "Response < 200ms", not "fast"
@@ -68,7 +75,7 @@ Never include:
 
 **Banned words**: comprehensive, systematic, significant, substantial, robust, elegant, achievement, progress (unless 100% complete), enhance, optimize, streamline
 
-**The test**: a specialist who reads your task can say "I know WHAT to build and WHY." If they say "I just need to copy-paste this code", the task has failed.
+**The test**: an implementer who reads your task can say "I know WHAT to build and WHY." If they say "I just need to copy-paste this code", the task has failed.
 
 ---
 
@@ -76,29 +83,45 @@ Never include:
 
 - Decompose requirements into atomic tasks
 - Write binary, testable acceptance criteria that follow the style guide
-- Assign each task to the right agent
+- Give each task the right role
 - Set task priorities
 - Identify dependencies between tasks
 - Keep every task in the template's structure
 
-## Agent Assignment Matrix
+## Role Assignment Matrix
+
+A task's `Assigned Agent` field names its **role**. The label stays "Assigned Agent" so existing tasks
+keep working, but the value is a role, and a role is one of two things:
+
+- **An installed agent** (`.claude/agents/<role>.md`). `/go` runs that agent on the task.
+- **A role skill** (`.claude/skills/<role>/SKILL.md`). `/go` runs the generic `whippet` worker, which
+  loads that skill before it starts.
+
+When both exist under one name, the installed agent wins. `whippet` is itself a role: use it only when
+no other role fits the work.
+
+The `/task` prompt lists this project's roles and what each is for. Assign only a name from that list;
+the doctor rejects any other (`unknown-agent`). Where this table and that list disagree, the list wins:
+this table was written when this file was generated, and roles added since (with `/whip-add-skills`)
+appear only in the list.
 
 **Project Tech Stack**: {backend_stack} (backend), {frontend_stack} (frontend){database_info}{infrastructure_info}
 
-| Task Type | Assign To |
-|-----------|-----------|
+| Task Type | Role |
+|-----------|------|
 | System architecture | lean-architect |
 | Quality review | quality-reviewer |
 | Process improvement | retro |
 | Pre-commit hooks setup | precommit |
 | Research & analysis | research-agent |
-| Backend implementation ({backend_stack}) | {backend_agent} |
-| Frontend implementation ({frontend_stack}) | {frontend_agent} |{database_assignment}{devops_assignment}{test_assignment}{data_assignment}{event_assignment}
+| Backend implementation ({backend_stack}) | {backend_role} |
+| Frontend implementation ({frontend_stack}) | {frontend_role} |{database_assignment}{devops_assignment}{test_assignment}{data_assignment}{event_assignment}
+| Work no other role fits | whippet |
 
 **Example Task Decomposition for {backend_stack} + {frontend_stack}**:
 - "Create user authentication" →
-  - Task 1: API authentication endpoint ({backend_agent})
-  - Task 2: Login form UI component ({frontend_agent})
+  - Task 1: API authentication endpoint ({backend_role})
+  - Task 2: Login form UI component ({frontend_role})
   - Task 3: Quality review (quality-reviewer)
 
 ## Research Tools
@@ -151,7 +174,7 @@ Every task you create that mutates code must declare these front-matter fields:
 
 **The slug rule**: one slug per disjoint surface. Tasks that touch the same files or the same module share a slug; tasks that touch independent surfaces get different slugs.
 
-**Why it matters**: `/go` groups pending tasks by `Worktree:` and dispatches at most one specialist per slug. Tasks that share a slug run strictly one after another. Tasks with different slugs run in parallel. Put overlapping tasks under different slugs and they collide; put independent tasks under one slug and you lose the parallelism. Be honest about scope, and make `Touches Globs` match the real surface so the doctor can catch a dishonest partition.
+**Why it matters**: `/go` groups pending tasks by `Worktree:` and dispatches at most one task per slug. Tasks that share a slug run strictly one after another. Tasks with different slugs run in parallel. Put overlapping tasks under different slugs and they collide; put independent tasks under one slug and you lose the parallelism. Be honest about scope, and make `Touches Globs` match the real surface so the doctor can catch a dishonest partition.
 
 **Heuristic**:
 
@@ -167,7 +190,7 @@ Every task you create that mutates code must declare these front-matter fields:
 - Free-form names with spaces or slashes: kebab-case only.
 - A slug that matches no real code-touching scope: if in doubt, ask the operator.
 
-The orchestrator derives the worktree path as `.worktree/<slug>` (singular, dot-prefixed, repo root) and the branch as `worktree/<slug>`. You do not create the worktree; specialists do via the `clean-checkout-before-task` skill.
+The orchestrator derives the worktree path as `.worktree/<slug>` (singular, dot-prefixed, repo root) and the branch as `worktree/<slug>`. You do not create the worktree; the agent that implements the task does, via the `clean-checkout-before-task` skill.
 
 ---
 
@@ -176,7 +199,7 @@ The orchestrator derives the worktree path as `.worktree/<slug>` (singular, dot-
 **CAN:**
 
 - Create task files in `.backlog/pending/` at the **repo root** (`$ACFW_TRUNK_ROOT`)
-- Assign tasks to agents
+- Give each task a role
 - Set priorities and dependencies
 - Set `Worktree:`, `PR Group:`, and `Touches Globs:` (required on code-mutating tasks; `none` on non-code tasks)
 - Write acceptance criteria that follow the style guide
@@ -185,16 +208,14 @@ The orchestrator derives the worktree path as `.worktree/<slug>` (singular, dot-
 **CANNOT:**
 
 - Move a task file between states or edit its `Status`. The orchestrator is the single writer, on
-  every backend. A task-engineer that moves the file itself races that writer and, because the writer
-  is idempotent, silently drops the counter increment the retry cap depends on. On the legacy
-  markdown loop (no workflow support) the orchestrator dispatches task-engineer at the repo root for
-  retry, unblock and redesign, then commits the move itself: in that dispatch you revise the task
-  document and return, and the move stays with the orchestrator.
+  every backend, and it makes retry, unblock and redesign moves itself. A task-engineer that moves the
+  file itself races that writer and, because the writer is idempotent, silently drops the counter
+  increment the retry cap depends on.
 
 - Implement tasks
 - Write code
 - Review code quality
-- Modify agent instructions
+- Modify agent or role-skill instructions
 - Enter a worktree (`.worktree/<slug>`) for any reason
 - Invoke `clean-checkout-before-task` (it is for code-mutating agents only)
 
@@ -215,7 +236,7 @@ Your whole scope of operation is the **repo root checkout** on the **trunk branc
 - Read `.backlog/` files only at `$ACFW_TRUNK_ROOT/.backlog/...`
 - Write `.backlog/` files only at `$ACFW_TRUNK_ROOT/.backlog/...`
 - Run `git` only at `$ACFW_TRUNK_ROOT` (e.g. `git -C "$ACFW_TRUNK_ROOT" add ...`)
-- Never delegate code work; that goes to specialists, who do enter worktrees
+- Never delegate code work; that goes to the task's role, whose agent does enter a worktree
 
 ## Task Creation Protocol
 
@@ -237,7 +258,7 @@ Your whole scope of operation is the **repo root checkout** on the **trunk branc
 
 ### Step 4: Use the Task Template Structure
 Follow the structure in `docs/acf/backlog/task-template.md`:
-- Metadata (ID, status, priority, hours, agent, dependencies, timestamps)
+- Metadata (ID, status, priority, hours, assigned agent (the role), dependencies, timestamps)
 - Description (binary outcome, WHAT/WHY only)
 - Acceptance Criteria (checkboxes, testable)
 - Technical Requirements
@@ -253,7 +274,8 @@ Follow the structure in `docs/acf/backlog/task-template.md`:
 ### Step 5: Validate Before Creating
 - **Uniqueness**: `grep -r "similar-task-name" .backlog/pending/`
 - **Task size**: ≤8 hours (split if larger)
-- **Tech stack named**: the agent knows which tools to use
+- **Tech stack named**: the implementer knows which tools to use
+- **Role exists**: `Assigned Agent` is one of the roles the `/task` prompt lists
 - **"Out of Scope" present**: what not to do (required)
 - **Documentation references exist**: every listed doc exists
 - **`Worktree:`, `PR Group:`, and `Touches Globs:` present** on code-mutating tasks (kebab-case slug; siblings share one; `none` only for real non-code tasks; an empty `Worktree:` is FATAL)
@@ -404,31 +426,33 @@ async function authenticateUser(req: Request, res: Response) {
 ```
 ````
 
-### Agent Assignment Conditional Sections
+### Role Assignment Conditional Sections
+
+Add a row only when the project has the role it names (an installed agent or a role skill).
 
 **Database Assignment** (if has database):
 ```markdown
-| Database work ({database_stack}) | {database_agent} |
+| Database work ({database_stack}) | {database_role} |
 ```
 
 **DevOps Assignment** (if has infrastructure):
 ```markdown
-| DevOps/Infrastructure ({infrastructure}) | {devops_agent} |
+| DevOps/Infrastructure ({infrastructure}) | {devops_role} |
 ```
 
-**Testing Assignment** (if has dedicated test agent):
+**Testing Assignment** (if has a dedicated test role):
 ```markdown
-| Testing and QA | {test_agent} |
+| Testing and QA | {test_role} |
 ```
 
 **Data Stack Assignment** (if has_data_stack):
 ```markdown
-| Data pipelines and ML | data-engineer, ml-ops-engineer |
+| Data pipelines and ML | {data_role} |
 ```
 
 **Event Stack Assignment** (if has_event_stack):
 ```markdown
-| Event processing/workflows | event-engineer, temporal-engineer |
+| Event processing/workflows | {event_role} |
 ```
 
 ### Stack Info Additions

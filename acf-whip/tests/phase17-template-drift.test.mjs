@@ -40,8 +40,11 @@ function walk(dir) {
 
 // Shipped content that becomes agent-facing or consumer-facing text.
 const AGENT_TEMPLATES = walk(join(ROOT, 'content', 'agent-patterns'))
+// 3.7.0: role skills replace specialist agents. Their bodies reach the worker's context as surely as an
+// agent prompt does, so every rule about shipped agent-facing text applies to them too.
+const SKILL_TEMPLATES = walk(join(ROOT, 'content', 'skill-patterns'))
 const BACKLOG_DOCS = walk(join(ROOT, 'content', 'backlog'))
-const ALL = [...AGENT_TEMPLATES, ...BACKLOG_DOCS]
+const ALL = [...AGENT_TEMPLATES, ...SKILL_TEMPLATES, ...BACKLOG_DOCS]
 const rel = (p) => relative(ROOT, p)
 
 // ---------------------------------------------------------------------------
@@ -174,13 +177,47 @@ check(`the task-store note is inside the emitted prompt, not the installer prose
 
 // ---------------------------------------------------------------------------
 // 5. Every agent type the orchestrator can select must have a template that generates it.
-const selected = [...GO.matchAll(/agentType = '([a-z-]+)'|agentType: '([a-z-]+)'|registryHas\('([a-z-]+)'\)/g)]
-  .map((m) => m[1] || m[2] || m[3])
+const selected = [...GO.matchAll(/agentType = '([a-z-]+)'|agentType: '([a-z-]+)'|registryHas\('([a-z-]+)'\)|const WORKER = '([a-z-]+)'/g)]
+  .map((m) => m[1] || m[2] || m[3] || m[4])
 const wanted = [...new Set(selected)]
 const templateNames = AGENT_TEMPLATES.map((f) => rel(f))
 const ungenerated = wanted.filter((a) => !templateNames.some((t) => t.includes(`${a}-pattern.md`)))
 check(`every agent the orchestrator selects has a shipped template${ungenerated.length ? ` — missing: ${ungenerated.join(', ')}` : ''} (wanted: ${wanted.join(', ')})`,
   ungenerated.length === 0)
+
+// ---------------------------------------------------------------------------
+// 5b. Role skills (3.7.0). Every skill template must emit a model-invocable skill the worker can load
+// (a name, a description that says when to load it, user-invocable: false), and must NOT carry the
+// process contract: checkout, commits and the result marker live in the whippet agent and the dispatch
+// prompt, and a second copy in a skill is the drift this suite exists to stop.
+check(`role-skill templates exist (${SKILL_TEMPLATES.length})`, SKILL_TEMPLATES.length >= 5)
+for (const f of SKILL_TEMPLATES) {
+  const block = emitted(readFileSync(f, 'utf8'))
+  check(`${rel(f)} emits a skill with a name, a description and user-invocable: false`,
+    /^name: \S/m.test(block) && /^description: \S/m.test(block) && /^user-invocable: false$/m.test(block))
+  check(`${rel(f)} carries no process contract (no ACFW-RESULT, no clean-checkout step)`,
+    !/ACFW-RESULT|clean-checkout/.test(block))
+  // An unquoted YAML value may not contain ": " — the frontmatter stops parsing, and the description
+  // the worker chooses skills by is lost. (The first 3.7.0 draft shipped exactly that.)
+  const desc = (block.match(/^description: (.*)$/m) || [])[1] || ''
+  check(`${rel(f)} has a description YAML can parse unquoted (no ": ")`, !/^["']/.test(desc) ? !/: /.test(desc) : true)
+}
+// The worker the orchestrator falls back to must load the role skill and delegate only read-only work.
+{
+  const w = AGENT_TEMPLATES.find((f) => rel(f).endsWith('whippet-pattern.md'))
+  const wb = w ? emitted(readFileSync(w, 'utf8')) : ''
+  check('the whippet template exists', !!w)
+  check('whippet loads the role skill, with a Read fallback', /Skill tool/.test(wb) && /\.claude\/skills\/<role>\/SKILL\.md/.test(wb))
+  check('whippet delegates only read-only work and keeps one writer per worktree', /read-only/i.test(wb) && /only writer/i.test(wb))
+  check('whippet reads the plan goal named by the task', /docs\/cycles\/<ID>\/plan\.md/.test(wb))
+  check('whippet\'s description is valid unquoted YAML (no ": ")', !/: /.test((wb.match(/^description: (.*)$/m) || [])[1] || ': '))
+}
+// /whip-init and /whip-add-skills must install role skills from these templates, never agent files.
+for (const skill of ['whip-init', 'whip-add-skills']) {
+  const src = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8')
+  check(`${skill} installs role skills from content/skill-patterns/`, /content\/skill-patterns\//.test(src))
+  check(`${skill} no longer reads the retired specialist agent templates`, !/agent-patterns\/specialist/.test(src))
+}
 
 // ---------------------------------------------------------------------------
 // 6. The task-id vocabulary exists in TWO implementations — CATEGORIES/ID_RE in
@@ -277,7 +314,7 @@ check('...and they do query both arrays',
   )
   // Any template that TELLS AN AGENT ABOUT A TASK FILE must say the path is backend-dependent —
   // otherwise an agent on a non-files store is never told the document it was handed is a read-only
-  // copy. Templates that never mention one (lean-architect, precommit, retro, workflow-architect)
+  // copy. Templates that never mention one (lean-architect, precommit, retro)
   // are correctly silent, so the predicate is "mentions a task path", not "is a universal".
   const mentionsTaskPath = (src) => /TASK_FILE|\.backlog\//.test(src)
   const missing = AGENT_TEMPLATES.filter((p) => {
@@ -296,7 +333,7 @@ check('...and they do query both arrays',
 // "(agent list updated)", while the SessionStart hook builds a whole digest manifest to avoid
 // exactly that for three sibling documents.
 {
-  for (const skill of ['whip-add-agents', 'whip-init']) {
+  for (const skill of ['whip-add-skills', 'whip-init']) {
     const src = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8')
     const guarded = /exists\("\.backlog\/README\.md"\)/.test(src)
       || /does not already exist/.test(src)
@@ -464,12 +501,12 @@ check('...and they do query both arrays',
   check(`the authority detector passes prohibitions and proposals${falsePos.length ? ` — fired on: ${falsePos.join(' | ')}` : ''}`,
     falsePos.length === 0)
 
-  // The installers embed agent and manifest templates inline (whip-add-agents writes every specialist
-  // manifest from its own SKILL.md), so a grant there reaches generated files as surely as one under
+  // The installers embed agent, skill and manifest templates inline (whip-add-skills writes every role
+  // skill's manifest from its own SKILL.md), so a grant there reaches generated files as surely as one under
   // content/agent-patterns. The plugin README is where a user learns what each agent may do, and a
   // grant stated there is what they hold the agent to. Scanned whole: none carries prose that trips
   // the detector otherwise.
-  const INSTALLERS = ['whip-add-agents', 'whip-init'].map((s) => join(ROOT, 'skills', s, 'SKILL.md'))
+  const INSTALLERS = ['whip-add-skills', 'whip-init'].map((s) => join(ROOT, 'skills', s, 'SKILL.md'))
   const PLUGIN_README = join(ROOT, 'README.md')
   const grantsFound = []
   for (const f of [...ALL, ...INSTALLERS, PLUGIN_README]) {

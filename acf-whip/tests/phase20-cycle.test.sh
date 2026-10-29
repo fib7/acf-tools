@@ -403,22 +403,29 @@ sc_setup() {
   cy status
   [ -n "$saved" ] && export ACFW_TRUNK_ROOT="$saved"
   ck "$S not a git repo: status exits 0" rc_is 0
-  ck "$S ...NEXT /whip-init --with-specialists" next_is "NEXT /whip-init --with-specialists"
+  ck "$S ...NEXT /whip-init" next_is "NEXT /whip-init"
 
   new_repo noagents --agents ""
   cy status
-  ck "$S no .claude/agents: NEXT /whip-init --with-specialists" next_is "NEXT /whip-init --with-specialists"
+  ck "$S no .claude/agents: NEXT /whip-init" next_is "NEXT /whip-init"
   ck "$S ...status invariants hold" inv
 
+  # workflow-architect is listed on purpose: unused since 3.7.0, an installed copy is no worker either.
   new_repo universal --agents "quality-reviewer task-engineer retro workflow-architect lean-architect"
   cy status
-  ck "$S only universal agents: NEXT /whip-init --with-specialists" next_is "NEXT /whip-init --with-specialists"
+  ck "$S only universal agents: NEXT /whip-init" next_is "NEXT /whip-init"
+  ck "$S ...and the card names the missing worker" has "no worker agent"
+
+  # 3.7.0: the whippet worker alone is a worker (a task whose role is a skill runs on it).
+  new_repo worker --agents "quality-reviewer task-engineer whippet"
+  cy status
+  ck "$S whippet alone passes the setup gate" next_not_re '^NEXT /whip-init'
 
   if [ "$STORE_NAME" = files ]; then
     new_repo nobacklog --no-backlog
     cy status
-    ck "$S files store never initialised (no .backlog/): NEXT /whip-init --with-specialists" \
-      next_is "NEXT /whip-init --with-specialists"
+    ck "$S files store never initialised (no .backlog/): NEXT /whip-init" \
+      next_is "NEXT /whip-init"
   fi
 
   new_repo ready

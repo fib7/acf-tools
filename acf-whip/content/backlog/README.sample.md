@@ -34,7 +34,7 @@ pending → in-progress → completed → in-review → [accepted|rejected]
 
 **Terminal States**:
 - `accepted`: passed quality review.
-- `blocked`: stopped. Its specialist blocked it, it timed out, or it hit `/go`'s retry cap. `/go`
+- `blocked`: stopped. Its worker blocked it, it timed out, or it hit `/go`'s retry cap. `/go`
   returns it to `pending` when its dependencies resolve and it is still under the cap.
 
 ## Installed Agents
@@ -46,9 +46,15 @@ pending → in-progress → completed → in-review → [accepted|rejected]
 - **retro**: Retrospectives: root causes, one-rule lessons, proposed action items (a human approves every change)
 - **precommit**: Pre-commit hook configuration
 - **research-agent**: Evidence-based research with Perplexity/Context7
+- **whippet**: The task worker. Runs one task end to end, loading the role skill the dispatch names
 
-### Implementation Agents
+### Implementation Roles
 - **{{IMPLEMENTER_AGENTS}}**: Specialist implementation agents
+
+A task's `Assigned Agent` field names its **role**. A role is either an installed agent
+(`.claude/agents/<role>.md`), which `/go` runs as it is, or a role skill
+(`.claude/skills/<role>/SKILL.md`), which `/go` runs on `whippet` with that skill loaded first. When
+both exist, the agent wins.
 
 ## Priority 1 Documentation (read for every task)
 
@@ -58,21 +64,22 @@ Every agent must read these when it receives a task:
 2. **Task Description Style Guide** (`docs/acf/style/task-descriptions.md`): its rules have no exceptions
 3. **Task Template** (`docs/acf/backlog/task-template.md`): task file structure
 4. **Workflow Details** (`docs/acf/backlog/workflow.md`): state machine, transition rules
-5. **Agent Manifest** (`docs/agents/{agent-name}.md`): the agent's own Priority 1/2/3 docs
+5. **Agent Manifest** (`docs/agents/{role}.md`): the Priority 1/2/3 docs for the task's role
 
 ## Concurrency Model
 
 **Parallel across worktrees, sequential within a worktree.** Every code-mutating task declares:
 
-- `Worktree: <slug>` (required). Implementer specialists run one at a time per slug.
+- `Worktree: <slug>` (required). Implementers run one at a time per slug.
 - `PR Group: <slug>` (defaults to the Worktree value). Sibling tasks ship together.
 
-Implementer specialists and quality-reviewer invoke the `clean-checkout-before-task` skill as Step 0.
+Implementers and quality-reviewer invoke the `clean-checkout-before-task` skill as Step 0 (inside
+`/go`'s per-task harness, its checkout stage runs it once for the whole task).
 It creates a git worktree at `.worktree/<slug>` on branch `worktree/<slug>`, validates the branch,
 stashes unrelated changes, and logs the `clean-checkout: ok` token to the task's transition log.
 Without that token, quality-reviewer rejects the task automatically.
 
-Specialist commits land on `worktree/<slug>` and hold code only: never a task file, never anything
+Implementation commits land on `worktree/<slug>` and hold code only: never a task file, never anything
 under `.backlog/`, never a commit on trunk. quality-reviewer commits nothing.
 
 **Integration is automatic by default.** Once a task is accepted, `/go` cherry-picks its change onto
@@ -104,8 +111,8 @@ Every task file must follow this structure, from `docs/acf/backlog/task-template
 7. **Quality Review Checklist**: for the implementer and quality-reviewer
 8. **Transition Log**: Timestamped state changes with agent names. task-engineer writes the creation
    row. After that, `/go` writes the state rows, clean-checkout writes its token row, `/task` adds a
-   hold row to a task it parks in `draft`, and `/whip-move` logs a manual move. Never a specialist or
-   the reviewer.
+   hold row to a task it parks in `draft`, and `/whip-move` logs a manual move. Never the implementer
+   or the reviewer.
 9. **Implementation Notes**: the implementer's notes while working
 10. **Quality Review Comments**: review feedback, one block per round
 11. **Evidence of Completion**: every quality gate command with its full output
@@ -133,8 +140,8 @@ Every completed task must carry complete evidence:
 1. **Quality Gate Outputs**: every command, with its whole output, never truncated
 2. **Test Results**: the full test output, with a coverage report
 3. **Implementation Commit**: SHA, files changed, commit message
-4. **Transition Log**: written by `/go` (state rows) and clean-checkout (its token row), never by a
-   specialist or the reviewer. A task under review must carry the clean-checkout token
+4. **Transition Log**: written by `/go` (state rows) and clean-checkout (its token row), never by the
+   implementer or the reviewer. A task under review must carry the clean-checkout token
 5. **Task-Specific Verification**: screenshots, API samples or metrics, as the task needs
 
 quality-reviewer also checks that the evidence is authentic:
@@ -151,17 +158,17 @@ All state moves happen at the repo root, on the trunk branch.
 | From | To | Who performs the move |
 |------|----|-----------------------|
 | N/A | pending | task-engineer, through `/task` (creation only) |
-| pending | in-progress | `/go`, before it dispatches the specialist |
-| in-progress | completed | `/go`, on the specialist's `transition: completed` |
-| in-progress | blocked | `/go`, on the specialist's `transition: blocked` (adds 1 to `Block-Count`), or on timeout |
+| pending | in-progress | `/go`, before it dispatches the task's worker |
+| in-progress | completed | `/go`, on the worker's `transition: completed` |
+| in-progress | blocked | `/go`, on the worker's `transition: blocked` (adds 1 to `Block-Count`), or on timeout |
 | completed | in-review | `/go`, before it dispatches quality-reviewer |
-| in-review | accepted | `/go`, on the reviewer's `transition: accepted` |
+| in-review | accepted | `/go`, on the reviewer's `transition: accepted`, or when the harness's own review already accepted that exact commit |
 | in-review | rejected | `/go`, on the reviewer's `transition: rejected` (adds 1 to `Rejection Count`) |
 | rejected | pending | `/go`, on retry, while the task is under its retry cap |
 | rejected | blocked | `/go`, at the retry cap. The task waits for task-engineer to redesign it |
 | blocked | pending | `/go`, when the dependencies resolve and both counts are under the cap |
 
-**Only `/go` moves a task.** Specialists and quality-reviewer return an `ACFW-RESULT` marker and stop.
+**Only `/go` moves a task.** Workers and quality-reviewer return an `ACFW-RESULT` marker and stop.
 `/go`'s single writer then moves the file, rewrites `Status` to the new folder, appends the Transition
 Log row, and commits all three together on trunk. An agent that moves the task itself turns that
 commit into a no-op, which drops the counter increment and leaves `Status` out of step with the folder.
@@ -175,7 +182,7 @@ by hand with `/whip-move`, also at the repo root and never in a worktree.
 
 1. **Read the Style Guide**: `docs/acf/style/task-descriptions.md`. Required.
 2. **Decompose Requirements**: split the scope into atomic tasks with binary acceptance criteria
-3. **WHAT/WHY Only**: never specify HOW; the specialist decides the implementation
+3. **WHAT/WHY Only**: never specify HOW; the implementer decides the implementation
 4. **Max 2-3 Line Code Snippets**: signatures and shapes only, never an implementation
 5. **Use the Task Template**: follow the structure in `docs/acf/backlog/task-template.md`
 6. **Pre-Creation Validation**: Uniqueness, size ≤8h, tech stack specified, "Out of Scope" present
@@ -183,11 +190,12 @@ by hand with `/whip-move`, also at the repo root and never in a worktree.
 8. **Creation is the only move you make**: `/task` commits the new task (`task: create ...`). Every
    later move belongs to `/go`.
 
-### For Implementer Agents (Specialists)
+### For Implementers (whippet, or an installed agent)
 
 1. **Step 0: clean-checkout-before-task**: invoke the skill before any edit. It creates the worktree,
    validates the branch and logs the OK token; without the token, quality-reviewer rejects.
-2. **Read Priority 1 Docs**: this README, the style guide, the task template, your manifest
+2. **Load your role first**: the role skill the dispatch names, then the Priority 1 docs: this
+   README, the style guide, the task template, the role's manifest
 3. **Leave task state alone**: `/go` moved the task to `in-progress` before it dispatched you. Do not
    move the task file, edit its `Status`, or write Transition Log rows.
 4. **Implement the Task**: you decide HOW; the task gives WHAT and WHY. Every edit happens inside
@@ -225,8 +233,8 @@ by hand with `/whip-move`, also at the repo root and never in a worktree.
 ## Quality Gates Integration
 
 Stack-specific quality gates live in `docs/development/quality-gates-{stack}.md` when `/whip-init`
-installed one for your stack. Without one, each specialist's gate commands are in its manifest
-(`docs/agents/<agent>.md`). `ACFW_GATE_CMD` in the project config (`.acfwhip/config` or
+installed one for your stack. Without one, each role's gate commands are in its manifest
+(`docs/agents/<role>.md`). `ACFW_GATE_CMD` in the project config (`.acfwhip/config` or
 `.backlog/.acfw-config`, whichever exists), when set, is the gate `/go` runs on every change before it
 lands on trunk.
 
@@ -241,9 +249,9 @@ Two kinds of commit, made by different hands. Never mix them.
   file move, the `Status` rewrite and the Transition Log row in one commit, subject
   `task: <stem>.md <from> -> <to>` (the task's file name, `.md` included, so
   `git log --grep 'task: api-001-login.md in-progress'` finds it). `/task` commits new tasks
-  (`task: create ...`) and `/whip-move` commits a manual move. No specialist or reviewer ever makes
+  (`task: create ...`) and `/whip-move` commits a manual move. No implementer or reviewer ever makes
   one.
-- **Code commits** land on `worktree/<slug>`, made by the specialist. They hold code only: never the
+- **Code commits** land on `worktree/<slug>`, made by the implementer. They hold code only: never the
   task file, never anything under `.backlog/`.
 
 **Never**:
@@ -302,13 +310,14 @@ deliverable is not met, a retro agent writes the retro doc, at most 3 one-rule l
 `docs/acf/lessons/`, and a retro-actions cycle you approve like any plan. It never creates tasks, edits
 agent files, or deletes a lesson itself. `/retro --force <task>...` analyzes work done without a plan.
 
-### Generate Specialist Agents
+### Generate Role Skills
 ```bash
-/whip-add-agents
-/whip-add-agents --backend=go --frontend=react
+/whip-add-skills
+/whip-add-skills --backend=go --frontend=react
+/whip-add-skills --migrate
 ```
-Scans the repo and creates the specialist agents and manifests it is missing, following ACF
-conventions.
+Scans the repo and writes the role skills and manifests it is missing, following ACF conventions.
+`--migrate` turns the project's own specialist agents into role skills of the same name.
 
 ## References
 
@@ -321,6 +330,6 @@ conventions.
 
 ---
 
-**Generated by**: `/whip-init`, or `/whip-add-agents` when this file is missing. Afterwards both only
-update the Implementation Agents line.
-**Installed Agents**: Scanned from `.claude/agents/*.md`
+**Generated by**: `/whip-init`, or `/whip-add-skills` when this file is missing. Afterwards both only
+update the roster line under Implementation Roles.
+**Roles**: scanned from `.claude/agents/*.md` and `.claude/skills/*/SKILL.md`

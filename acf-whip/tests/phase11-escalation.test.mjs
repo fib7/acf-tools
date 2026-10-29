@@ -1,9 +1,10 @@
-// phase11-escalation.test.mjs — the 3.2.0 escalation machinery in whip-go.workflow.js.
+// phase11-escalation.test.mjs — the per-task child harness in whip-go.workflow.js.
 //
 // Executes the REAL workflow body with mocked globals (the same technique as phase5) and drives the
-// paths that only appear when a harness misbehaves: the throw-repair loop and its convergence gates,
-// the architect's refusal path, the agent-budget ladder, the WIP-preservation before a fallback, and
-// the lane bound.
+// paths that only appear when a harness misbehaves: a throwing harness and its single fallback, the
+// agent-budget ladder, the WIP-preservation before a fallback, the lane bound, role routing (3.7.0)
+// and the review a harness's own adversarial accept makes redundant (3.7.0). Since 3.7.0 there is no
+// workflow-architect: every unit runs the bootstrap's scaffolded default harness for its kind.
 //
 // The property every one of these defends: escalation can be SLOWER than 3.1.0, but it can never be
 // less correct. Every exhaustion path must land on the verbatim 3.1.0 dispatch with the task in a
@@ -55,18 +56,18 @@ async function runGo(cfg) {
     tasks: [{ stem: 't1', slug: 's1' }],
     cpuCores: 8,
     agents: ['go-engineer', 'quality-reviewer'],
+    skills: [],
+    role: 'go-engineer',
     goArgs: {},
-    onArchitect: () => ({ wrote: true, scriptPath: '/p.js', planKeys: ['implement'], preservedStages: [], maxAgents: 5, shallow: true, summary: 'default', refuse: 'none', needsTask: '' }),
-    onValidate: () => ({ ok: true, parser: 'node', errors: [], warnings: [], stageCount: 5, mutatingStages: 3 }),
     onScout: () => ({ worktree: '/r/.worktree/x', worktreeExists: true, commits: [], stageTrailers: [], dirty: [], stashes: [], stages: [], note: '' }),
     onWorkflow: () => ({ ok: true, transition: 'completed', commitSha: 'abc', rejectionIncrement: 0, notes: 'done', deliverableFiles: [], stagesRan: [], stagesReplayed: [], agentsUsed: 4 }),
   }, cfg)
 
   const model = new Map(c.tasks.map((t) => [t.stem, {
-    stem: t.stem, id: t.stem, folder: t.folder || 'pending', slug: t.slug, deps: [], hasIntegratedAt: false,
+    stem: t.stem, id: t.stem, folder: t.folder || 'pending', slug: t.slug, deps: t.deps || [], hasIntegratedAt: false,
     hasWorktreeBranch: t.hasWorktreeBranch !== false, hasCleanCheckoutToken: t.hasCleanCheckoutToken !== false,
     rejectionCount: t.rejectionCount || 0,
-    blockCount: t.blockCount || 0, ageHours: -1, priority: 'medium', agent: 'go-engineer',
+    blockCount: t.blockCount || 0, ageHours: -1, priority: 'medium', agent: t.agent || c.role,
   }]))
   const isTerm = (t) => t.folder === 'accepted' && (t.hasIntegratedAt || t.slug === 'none' || !t.hasWorktreeBranch)
   const snapshot = () => {
@@ -81,7 +82,7 @@ async function runGo(cfg) {
     }
   }
 
-  const calls = { architect: [], validate: [], scout: [], workflow: [], writer: [], writerPrompts: [], integratePrompts: [], wip: [], legacy: [], review: [], legacyPrompts: [], reviewPrompts: [], restore: [], probe: [], seq: [] }
+  const calls = { forbidden: [], bootstrapPrompt: '', scout: [], workflow: [], writer: [], writerPrompts: [], integratePrompts: [], wip: [], legacy: [], legacyOpts: [], review: [], legacyPrompts: [], reviewPrompts: [], resolverOpts: [], restore: [], probe: [], seq: [] }
   let liveUnits = 0, maxLiveUnits = 0
   const logs = []
   const log = (m) => logs.push(String(m))
@@ -89,20 +90,28 @@ async function runGo(cfg) {
   const parallel = (thunks) => Promise.all(thunks.map((f) => Promise.resolve().then(f).catch(() => null)))
   const pipeline = async () => { throw new Error('pipeline not expected') }
 
-  // The child's kind is only observable through its script path (childDirFor: .../<stem>/<attempt>/<kind>/),
-  // and its BASE is what every stage of it is told — both are recorded so section 13 can assert on them.
+  // The child's kind is only observable through its script path (the bootstrap's one harness per kind,
+  // .acfwhip/run/child/_default/<kind>.workflow.js), and its BASE is what every stage of it is told —
+  // both are recorded so section 13 can assert on them. Live units are counted HERE since 3.7.0: the
+  // child run is the only per-unit work left between a lane's acquire and release.
   const workflow = async (ref, wargs) => {
-    const kind = (String((ref && ref.scriptPath) || '').match(/\/([a-z]+)\/harness\.workflow\.js$/) || [])[1] || ''
-    calls.workflow.push({ stem: wargs.stem, kind, basePrompt: wargs.basePrompt, round: wargs.round, priorStages: wargs.priorStages, budget: wargs.agentBudget })
+    const scriptPath = String((ref && ref.scriptPath) || '')
+    const kind = (scriptPath.match(/\/_default\/([a-z]+)\.workflow\.js$/) || [])[1] || ''
+    calls.workflow.push({ stem: wargs.stem, kind, scriptPath, basePrompt: wargs.basePrompt, priorStages: wargs.priorStages, budget: wargs.agentBudget, agentType: wargs.agentType, ledgerDir: wargs.ledgerDir, args: wargs })
     calls.seq.push(`workflow:${kind}`)
-    return c.onWorkflow(wargs, calls.workflow.filter((w) => w.stem === wargs.stem).length, kind, model)
+    liveUnits++; maxLiveUnits = Math.max(maxLiveUnits, liveUnits)
+    try {
+      await new Promise((r) => setTimeout(r, 3))
+      return c.onWorkflow(wargs, calls.workflow.filter((w) => w.stem === wargs.stem).length, kind, model)
+    } finally { liveUnits-- }
   }
 
   const agent = async (prompt, opts) => {
     const label = (opts && opts.label) || ''
     if (/Bootstrap the acf-whip/.test(prompt)) {
+      calls.bootstrapPrompt = prompt
       // c.bootstrap overrides fields, so section 16 can drive a bootstrap abort (lockFresh, detached).
-      return Object.assign({ detached: false, lockFresh: false, doctorOk: true, doctorSummary: 'SUMMARY|ok=true', fatals: [], cpuCores: c.cpuCores, agents: c.agents, scaffoldOk: c.scaffoldOk !== false }, c.bootstrap || {})
+      return Object.assign({ detached: false, lockFresh: false, doctorOk: true, doctorSummary: 'SUMMARY|ok=true', fatals: [], cpuCores: c.cpuCores, agents: c.agents, skills: c.skills, scaffoldOk: c.scaffoldOk !== false }, c.bootstrap || {})
     }
     // restoreCheckoutToken (3.4.3). A 'restored' outcome writes the token, exactly as the real
     // clean-checkout does, so the NEXT scan sees it — that is what lets section 14 run a whole cycle.
@@ -151,24 +160,16 @@ async function runGo(cfg) {
       return { exitCode: 0, outcome: 'integrated', note: '', resolverWorktree: '', resolverBranch: '', resolverAgent: '', resolverConflictedFiles: '', resolverConflictingCommits: '' }
     }
     if (/You are the conflict resolver/.test(prompt)) {
-      calls.legacyPrompts.push({ label, prompt })
+      calls.legacyPrompts.push({ label, prompt }); calls.resolverOpts.push(opts || {})
       return 'resolved'
     }
     if (/Read-only reconnaissance/.test(prompt)) {
       calls.scout.push(label)
       return c.onScout(calls.scout.length, prompt)
     }
-    if (/WORKFLOW ARCHITECT/.test(prompt)) {
-      liveUnits++; maxLiveUnits = Math.max(maxLiveUnits, liveUnits)
-      await new Promise((r) => setTimeout(r, 3))
-      liveUnits--
-      calls.architect.push({ label, prompt, amend: /THIS IS AN AMEND/.test(prompt) })
-      return c.onArchitect(calls.architect.length, prompt)
-    }
-    if (/acfw-child-validate/.test(prompt)) {
-      calls.validate.push(label)
-      return c.onValidate(calls.validate.length, prompt)
-    }
+    // 3.7.0 removed the architect and its validator. Either prompt reappearing is a regression, so it is
+    // recorded (section 1 asserts none) and answered with nothing useful.
+    if (/WORKFLOW ARCHITECT/.test(prompt) || /acfw-child-validate/.test(prompt)) { calls.forbidden.push(label); return null }
     if (/Preserve in-flight work/.test(prompt)) { calls.wip.push(label); return { porcelain: '' } }
     if (/quality-reviewer reviewing/.test(prompt) || /reviewing one NON-CODE/.test(prompt)) {
       calls.review.push(label); calls.reviewPrompts.push({ label, prompt })
@@ -183,7 +184,7 @@ async function runGo(cfg) {
       return { transition: 'accepted', commitSha: 'n/a', rejectionIncrement: 0, notes: 'lgtm' }
     }
     if (/specialist executing one acf-whip/.test(prompt) || /agent executing one NON-CODE/.test(prompt)) {
-      calls.legacy.push(label); calls.legacyPrompts.push({ label, prompt })
+      calls.legacy.push(label); calls.legacyPrompts.push({ label, prompt }); calls.legacyOpts.push(opts || {})
       // A 3.1.0 code specialist runs its own STEP 0 clean-checkout, which creates the branch and records
       // the token — the one thing the reviewer mock above now checks for.
       const ls = /specialist executing one acf-whip/.test(prompt) && (prompt.match(/\/in-progress\/([^/']+)\.md'/) || [])[1]
@@ -203,81 +204,98 @@ async function runGo(cfg) {
   return { report, calls, logs, model, maxLiveUnits }
 }
 
-// ============================ 1. architect non-emit -> legacy ============================
+// ============================ 1. every unit runs the shipped default harness ============================
 {
-  const r = await runGo({ onArchitect: () => { throw new Error('StructuredOutput non-emit') } })
-  check('1a an architect that never emits falls back to the verbatim 3.1.0 dispatch', r.calls.legacy.length === 1)
-  check('1b the child never ran', r.calls.workflow.length === 0)
-  check('1c the task still completed', r.report.completed === true)
-  check('1d the fallback is counted', r.report.escalation.fellBack >= 1)
-  check('1e safeAgent retried the architect 3x before giving up (a non-emit is transient, not a defect)', r.calls.architect.length === 3)
+  const r = await runGo({})
+  const w = r.calls.workflow[0]
+  check('1a the unit ran as a child harness', r.calls.workflow.length === 1 && w && w.kind === 'impl')
+  check('1b ...the bootstrap\'s scaffolded harness for its kind, not a per-task authored file',
+    !!w && w.scriptPath === '/r/.acfwhip/run/child/_default/impl.workflow.js')
+  check('1c ...with its own per-task ledger', !!w && /\/\.acfwhip\/run\/child\/t1\/a0-b0\/impl$/.test(w.ledgerDir))
+  check('1d no architect and no validator was ever asked for anything', r.calls.forbidden.length === 0)
+  check('1e the bootstrap scaffolds all four kinds once', ['impl', 'direct', 'review', 'resolve'].every((k) => r.calls.bootstrapPrompt.includes(`for k in impl direct review resolve`))
+    && /acfw-child-scaffold' '\/r\/\.acfwhip\/run\/child\/_default'\/\$k\.workflow\.js --kind \$k/.test(r.calls.bootstrapPrompt))
+  check('1f the run report counts the child run', r.report.escalation.childRuns === 1 && r.report.escalation.fellBack === 0)
+  check('1g ...in the 3.7.0 report shape (no architect counters)',
+    ['authored', 'amended', 'preflightRejected', 'refused', 'shallow'].every((k) => !(k in r.report.escalation))
+    && 'reviewSkipped' in r.report.escalation && !('workflowArchitectInstalled' in r.report))
+  check('1h the child is not told about amend rounds any more', !!w && !('round' in w.args) && !('shallow' in w.args))
+  check('1i the task completed', r.report.completed === true)
+  check('1j with no configured gate the harnesses are scaffolded without one, and the report says so',
+    !/--gate/.test(r.calls.bootstrapPrompt) && r.report.escalation.gateConfigured === false)
+  const g = await runGo({ goArgs: { gateCmd: "make test-all 'x'" } })
+  check('1k a configured gate (ACFW_GATE_CMD, passed as gateCmd) is baked into every harness at scaffold time',
+    g.calls.bootstrapPrompt.includes(`--meta-name whip-$k --gate 'make test-all '\\''x'\\''' --trunk-root`) && g.report.escalation.gateConfigured === true)
 }
 
-// ============================ 2. architect refuses on a missing dependency ============================
+// ============================ 2. role routing (3.7.0) ============================
 {
-  const r = await runGo({
-    onArchitect: () => ({ wrote: true, scriptPath: '/p.js', planKeys: [], preservedStages: [], maxAgents: 0, shallow: false, summary: 'blocked', refuse: 'dependency-missing', needsTask: 'create the migration task first' }),
-  })
-  const blockRow = r.calls.writer.find((w) => w.toState === 'blocked')
-  check('2a a refusal parks the task as blocked', !!blockRow)
-  check('2b it does NOT charge Block-Count (the architect attempted nothing)', blockRow && blockRow.binc === '0')
-  check('2c it does NOT charge Rejection Count either', blockRow && blockRow.inc === '0')
-  check('2d the child never ran', r.calls.workflow.length === 0)
-  check('2e the missing task is surfaced to the operator', JSON.stringify(r.report.needsOperator).includes('migration'))
-  check('2f the refusal is counted separately from a fallback', r.report.escalation.refused === 1)
+  // A role that is a SKILL runs on the whippet worker, told to load that skill.
+  const r = await runGo({ agents: ['quality-reviewer', 'whippet'], skills: ['go-engineer'] })
+  const w = r.calls.workflow[0]
+  check('2a a skill role runs its harness stages as whippet', !!w && w.agentType === 'whippet')
+  check('2b ...whose BASE names the role skill to load first, with the Read fallback',
+    !!w && /ROLE SKILL: load the `go-engineer` skill first/.test(w.basePrompt) && w.basePrompt.includes("'/r/.claude/skills/go-engineer/SKILL.md'"))
+  check('2c ...and the plan goal it serves', !!w && /GOAL: if the task's Documentation field names a plan/.test(w.basePrompt))
+  check('2d the report names the worker and the role counts', r.report.roles && r.report.roles.worker === 'whippet'
+    && r.report.roles.workerInstalled === true && r.report.roles.skills === 1)
+
+  // An installed agent with the role's name wins over the skill: nothing changes for a project that has not migrated.
+  const r2 = await runGo({ agents: ['go-engineer', 'quality-reviewer', 'whippet'], skills: ['go-engineer'] })
+  check('2e an installed agent wins over a skill of the same name', r2.calls.workflow[0] && r2.calls.workflow[0].agentType === 'go-engineer')
+  check('2f ...and is not told to load a skill', r2.calls.workflow[0] && !/ROLE SKILL/.test(r2.calls.workflow[0].basePrompt))
+
+  // The single-agent path resolves the role the same way.
+  const r3 = await runGo({ agents: ['quality-reviewer', 'whippet'], skills: ['go-engineer'], goArgs: { escalate: false } })
+  check('2g single-agent dispatch also runs a skill role on whippet', r3.calls.legacyOpts[0] && r3.calls.legacyOpts[0].agentType === 'whippet')
+  check('2h ...with the role-skill line in its prompt', /ROLE SKILL: load the `go-engineer` skill/.test((r3.calls.legacyPrompts[0] || {}).prompt || ''))
+
+  // A role naming nothing installed never reaches agentType (the runtime would throw on it).
+  const r4 = await runGo({ agents: ['quality-reviewer'], skills: [], goArgs: { escalate: false } })
+  check('2i an unknown role with no worker installed dispatches with NO agentType', r4.calls.legacyOpts[0] && !('agentType' in r4.calls.legacyOpts[0]))
+  check('2j ...and the missing worker is announced once, with the fix', r4.logs.filter((l) => /no whippet agent installed/.test(l)).length === 1
+    && r4.logs.some((l) => /\/whip-init/.test(l)))
 }
 
-// ============================ 3. pre-flight rejection -> amend -> convergence gate ============================
+// ============================ 3. a throwing harness falls back ONCE ============================
 {
-  // The SAME errors twice: round 1 is granted, round 2 is not (paying for a round that provably
-  // accomplishes nothing is the failure mode `improved` exists to stop).
-  const r = await runGo({
-    onValidate: () => ({ ok: false, parser: 'node', errors: ['V-GLOBALS: Date.now'], warnings: [], stageCount: 0, mutatingStages: 0 }),
-  })
-  check('3a a rejected harness never runs', r.calls.workflow.length === 0)
-  check('3b the architect was re-invoked to amend', r.calls.architect.length === 2)
-  check('3c an UNCHANGED pre-flight error stops the loop after one round', r.calls.architect.length === 2)
-  check('3d it fell back to 3.1.0 rather than looping', r.calls.legacy.length === 1)
-  check('3e the reason names non-convergence', r.logs.some((l) => /not converging/.test(l)) || r.report.escalation.preflightRejected >= 2)
-  check('3f the task still reached a terminal state', r.report.completed === true)
-}
-{
-  // DIFFERENT errors each round: the loop is allowed to continue to the bound.
-  let n = 0
-  const r = await runGo({
-    onValidate: () => { n++; return { ok: false, parser: 'node', errors: [`V-PLAN: defect number ${n}`], warnings: [], stageCount: 0, mutatingStages: 0 } },
-  })
-  check('3g a CHANGING pre-flight error is allowed to run to the amend bound', r.calls.architect.length === 3)
-  check('3h and then falls back cleanly', r.calls.legacy.length === 1)
-}
-
-// ============================ 4. throw -> scout -> amend, with and without progress ============================
-{
-  // No progress between rounds: the ledger stays empty, so round 2 is refused.
   const r = await runGo({ onWorkflow: () => { throw new TypeError('boom') } })
-  check('4a a throwing harness is amended once', r.calls.workflow.length === 2)
-  check('4b a throw with NO ledger/branch advance stops the loop after one round', r.calls.architect.length === 2)
-  check('4c it fell back to 3.1.0', r.calls.legacy.length === 1)
-  check('4d a scout ran before every amend', r.calls.scout.length >= 2)
+  check('3a a harness that throws is run once — there is no author to amend it', r.calls.workflow.length === 1)
+  check('3b the task falls back to the verbatim 3.1.0 dispatch', r.calls.legacy.length === 1)
+  check('3c a scout ran before and after the harness', r.calls.scout.length === 2)
+  check('3d the fault is reported with the error', r.report.escalation.faults.length === 1 && /boom/.test(r.report.escalation.faults[0].lastError))
+  check('3e ...and counted as a fallback', r.report.escalation.fellBack === 1 && r.report.escalation.childRuns === 0)
+  check('3f the task still completed', r.report.completed === true)
+  check('3g the operator is told why', r.logs.some((l) => /harness threw — boom/.test(l)))
 }
 {
-  // Progress between rounds: the ledger advances, so the loop is granted its full bound.
-  let round = 0
-  const stagesByRound = [[], [{ name: 'a', status: 'ok', commit: false, resultJson: '{"x":1}', payloadPath: '', payloadMissing: false }],
-    [{ name: 'a', status: 'ok', commit: false, resultJson: '{"x":1}', payloadPath: '', payloadMissing: false },
-     { name: 'b', status: 'ok', commit: false, resultJson: '{"y":2}', payloadPath: '', payloadMissing: false }]]
+  // 3.7.0: every unit of a kind runs the same harness file, so a SCRIPT DEFECT in it is systemic. The
+  // first one turns that kind off for the rest of the run; t2 (dispatched after t1 lands) goes straight
+  // to single-agent dispatch instead of paying for the harness again.
+  const tasks = [{ stem: 't1', slug: 's1' }, { stem: 't2', slug: 's2', deps: ['t1'] }]
+  const r = await runGo({ tasks, onWorkflow: () => { throw new TypeError("Cannot read properties of undefined (reading 'x')") } })
+  check('3i a script defect in the shared harness turns that kind off for the run', r.calls.workflow.length === 1 && r.calls.legacy.length === 2)
+  check('3j ...said once, naming the kind', r.logs.filter((l) => /the shared impl harness threw a script defect/.test(l)).length === 1)
+  check('3k ...and both tasks still land', r.report.completed === true)
+  const nd = await runGo({ tasks, onWorkflow: (w, n, kind) => (w.stem === 't1' ? { ok: false, stage: 'implement', error: 'agent gave up' }
+    : { ok: true, transition: 'completed', commitSha: 'abc', rejectionIncrement: 0, notes: 'done', deliverableFiles: [], stagesRan: [], stagesReplayed: [], agentsUsed: 4 }) })
+  check('3l an ordinary failure (not a script defect) keeps the harness on for later units', nd.calls.workflow.length === 2)
+}
+{
+  // A non-defect child failure (ok:false) takes the same single fallback.
+  const r = await runGo({ onWorkflow: () => ({ ok: false, stage: 'implement', error: 'gave up' }) })
+  check('3h an ok:false child falls back once too', r.calls.workflow.length === 1 && r.calls.legacy.length === 1)
+}
+
+// ============================ 4. a re-dispatch replays what the ledger proves ============================
+{
+  const stage = (name, x) => ({ name, status: 'ok', commit: false, resultJson: JSON.stringify({ x }), payloadPath: '', payloadMissing: false })
   const r = await runGo({
-    onScout: (n) => ({ worktree: '/r/.worktree/s1', worktreeExists: true, commits: [], stageTrailers: [], dirty: [], stashes: [], stages: stagesByRound[Math.min(n - 1, 2)], note: '' }),
-    onWorkflow: () => { round++; throw new TypeError('boom ' + round) },
+    onScout: () => ({ worktree: '/r/.worktree/s1', worktreeExists: true, commits: [], stageTrailers: [], dirty: [], stashes: [], stages: [stage('implement', 1)], note: '' }),
   })
-  check('4e a throw WITH ledger advance is granted the full amend bound', r.calls.workflow.length === 3)
-  const amendPrompts = r.calls.architect.filter((a) => a.amend)
-  check('4f the amend architect was told what already completed', amendPrompts.length > 0 && /completed stages/.test(amendPrompts[0].prompt))
-  check('4g ...and was given the error text', amendPrompts.length > 0 && /boom/.test(amendPrompts[0].prompt))
-  check('4h ...and the stage key it must preserve', amendPrompts.length > 0 && /\ba\b/.test(amendPrompts[0].prompt))
-  const second = r.calls.workflow[1]
-  check('4i the re-run received the completed stage as ALREADY DONE', second && second.priorStages && second.priorStages.a !== undefined)
-  check('4j the replayed stage carries its recorded value', second && second.priorStages.a && second.priorStages.a.result.x === 1)
+  const w = r.calls.workflow[0]
+  check('4a a stage the ledger records reaches the child as ALREADY DONE', !!w && w.priorStages && w.priorStages.implement !== undefined)
+  check('4b ...carrying its recorded value', !!w && w.priorStages.implement && w.priorStages.implement.result.x === 1)
 }
 
 // ============================ 5. WIP preservation before the legacy fallback ============================
@@ -305,8 +323,7 @@ async function runGo(cfg) {
   check('6a an unavailable workflow() disables escalation for the WHOLE run', r.report.escalation.enabled === false)
   // Units already in flight in the same wave can each throw once before the flag is observable — that
   // is inherent and bounded by the lane count. What must NOT happen is an amend loop per task.
-  check('6b the kill switch short-circuits the amend loop (no re-authoring)', r.calls.architect.length === r.calls.workflow.length)
-  check('6b2 it probes by DOING — at most one throw per in-flight unit, never per amend round', r.calls.workflow.length <= 2)
+  check('6b it probes by DOING — at most one throw per in-flight unit', r.calls.workflow.length <= 2)
   check('6c both tasks still completed via 3.1.0', r.report.completed === true && r.calls.legacy.length === 2)
   check('6d the operator is told why', r.logs.some((l) => /workflow\(\) unavailable/.test(l)))
 }
@@ -341,19 +358,20 @@ async function runGo(cfg) {
 // ============================ 8. the kill switch ============================
 {
   const r = await runGo({ goArgs: { escalate: false } })
-  check('8a args.escalate:false runs verbatim 3.1.0', r.calls.workflow.length === 0 && r.calls.architect.length === 0)
-  check('8b ...with no scout and no validator either', r.calls.scout.length === 0 && r.calls.validate.length === 0)
+  check('8a args.escalate:false runs verbatim 3.1.0', r.calls.workflow.length === 0)
+  check('8b ...with no scout either', r.calls.scout.length === 0)
   check('8c the report says escalation was off', r.report.escalation.enabled === false)
   check('8d the task completed', r.report.completed === true)
 }
 
-// ============================ 9. an empty agent registry disables escalation loudly ============================
+// ============================ 9. the harness needs no agent registry; a missing scaffold disables it ====
 {
+  // 3.7.0: the shipped harness dispatches whatever the role resolves to (or the default subagent), so an
+  // empty .claude/agents/ no longer switches it off — the doctor's unknown-agent gate is where that bites.
   const r = await runGo({ agents: [] })
-  check('9a an EMPTY .claude/agents/ disables escalation (a harness would have nothing to dispatch)',
-    r.report.escalation.enabled === false)
-  check('9b ...loudly, with the fix named', r.logs.some((l) => /whip-add-agents/.test(l)))
-  check('9c ...and the run still completes via 3.1.0', r.report.completed === true && r.calls.legacy.length === 1)
+  check('9a an EMPTY .claude/agents/ still runs the child harness', r.report.escalation.enabled === true && r.calls.workflow.length === 1)
+  check('9b ...and says the worker is missing, with the fix named', r.logs.some((l) => /no whippet agent installed/.test(l) && /\/whip-init/.test(l)))
+  check('9c ...and the run completes', r.report.completed === true)
 
   const r2 = await runGo({ scaffoldOk: false })
   check('9d a failed scaffold probe also disables escalation (a missed chmod +x would otherwise degrade 100% silently)',
@@ -361,7 +379,7 @@ async function runGo(cfg) {
   check('9e ...naming the executables to check', r2.logs.some((l) => /acfw-child-/.test(l)))
 
   const r3 = await runGo({})
-  check('9f with agents installed and the scaffold working, escalation is ON', r3.report.escalation.enabled === true)
+  check('9f with the scaffold working, the child harness is ON', r3.report.escalation.enabled === true)
 }
 
 // ============================ 10. the lane bound holds and does not deadlock ============================
@@ -372,7 +390,7 @@ async function runGo(cfg) {
     tasks: [{ stem: 't1', slug: 's1' }, { stem: 't2', slug: 's2' }, { stem: 't3', slug: 's3' }, { stem: 't4', slug: 's4' }],
   })
   check('10a a narrow lane bound does NOT deadlock — every task completed', r.report.completed === true)
-  check('10b all four ran as authored harnesses', r.calls.workflow.length === 4)
+  check('10b all four ran as child harnesses', r.calls.workflow.length === 4)
   check('10c concurrency was actually bounded by the lanes', r.maxLiveUnits <= r.report.lanes)
   check('10d lanes never collapse to 1 (that would serialize the whole backlog)', r.report.lanes >= 2)
 }
@@ -414,10 +432,10 @@ async function runGo(cfg) {
 
 // ---------------------------------------------------------------------------------------------
 // 13. The child-harness stage rules reach impl and review stages — and ONLY those (3.4.3).
-// childPreamble was defined in 3.2.0 and never called, so every authored stage was handed the bare
+// childPreamble was defined in 3.2.0 and never called, so every harness stage was handed the bare
 // specialist/reviewer prompt, whose STEP 0 is "run clean-checkout": N stages, N non-reentrant
 // checkouts, each able to stash a sibling stage's in-flight work into the shared refs/stash. The
-// single-checkout rule was only ever told to the architect. It must wrap impl and review, and must
+// single-checkout rule was only ever told to the harness author. It must wrap impl and review, and must
 // NOT wrap direct (no worktree exists, nothing may be committed) or resolve (a mid-cherry-pick tree
 // whose one commit the integrator owns): those two BASEs stay byte-identical to the prompt the 3.1.0
 // single agent receives, which each test below takes from a real escalation-off run of the same task.
@@ -442,8 +460,8 @@ async function runGo(cfg) {
   check('13d ...while sanctioning the locked checkout stage (a first dispatch has no worktree to attach to)',
     !!impl && /that stage IS the one checkout/.test(impl.basePrompt))
   // The exception is keyed to the stage KEY the skeleton's locked rule() prints, never to the stage's
-  // instructions: an authored stage whose prompt interpolates A.cleanCheckout passes the validator's
-  // literal-substring guard, and content-keyed wording sanctioned exactly that stage.
+  // instructions: a body stage whose prompt interpolates A.cleanCheckout spells out the checkout
+  // command too, and content-keyed wording would sanction exactly that stage.
   check('13d2 ...by the stage KEY (impl: exactly \'checkout\'), not by what the stage instructions say',
     !!impl && /if that key is EXACTLY 'checkout'/.test(impl.basePrompt)
     && /PROGRESS LEDGER for stage '<key>'/.test(impl.basePrompt)
@@ -651,13 +669,13 @@ async function runGo(cfg) {
     parksOf(stuck) === 3 && (stuck.report.needsOperator || []).some((n) => n.stem === 't1' && /commit or discard/.test(n.needsTask)))
   check('14p6 ...and it stops without spinning to max-iterations', stuck.report.stopReason !== 'max-iterations')
 
-  // ---- once per dispatch, never per amend round (round 0 may have dirtied the tree)
-  let n14 = 0
-  const amend = await runGo({
+  // ---- once per dispatch: a harness that throws and falls back is never re-recorded a second time
+  const thrown = await runGo({
     tasks: [{ stem: 't1', slug: 's1', hasCleanCheckoutToken: false }],
-    onWorkflow: () => { n14++; if (n14 === 1) throw new TypeError('boom'); return { ok: true, transition: 'completed', commitSha: 'abc', rejectionIncrement: 0, notes: 'done', deliverableFiles: [], stagesRan: [], stagesReplayed: [], agentsUsed: 4 } },
+    onWorkflow: () => { throw new TypeError('boom') },
   })
-  check('14q an amended harness is re-recorded ONCE, before round 0 only', amend.calls.workflow.length === 2 && amend.calls.restore.length === 1)
+  check('14q a harness that throws is re-recorded ONCE, before it ran, and then falls back', thrown.calls.workflow.length === 1
+    && thrown.calls.restore.length === 1 && thrown.calls.legacy.length === 1 && at(thrown, 'restore') < at(thrown, 'workflow:impl'))
 
   // ---- the reviewer's cycle, end to end: in-review with the branch but no token.
   // Review finds a mechanism fault twice -> the tokenStrand arm parks it (inc 0) -> the unblock pass
@@ -899,6 +917,84 @@ async function runGo(cfg) {
     && Array.isArray(law) && law[0] === `t1: ${W3}` && law.some((l) => l.includes('Recover: git -C')))
   check('16zb ...and that abort still carries no nextStep', !('nextStep' in landedThenAborted.report))
   check('16zc an abort with nothing integrated keeps its old shape: no integrationWarnings key', !('integrationWarnings' in unres.report))
+}
+
+// ---------------------------------------------------------------------------------------------
+// 17. One review per accepted diff (3.7.0). The child's adversarial stage is a fresh-context
+// quality-reviewer that already read this diff against the Acceptance Criteria after the gates passed.
+// When it accepted EXACTLY the commit the child reports, the separate review is skipped — after a
+// token probe, because the token is the one thing the reviewer's PRE-STEP-0 checks that it does not.
+// Every other shape reviews as before.
+// ---------------------------------------------------------------------------------------------
+{
+  const SHA = 'abc1234def5678'
+  const child = (over) => () => Object.assign({ ok: true, transition: 'completed', commitSha: SHA, rejectionIncrement: 0, notes: 'done',
+    deliverableFiles: [], stagesRan: [], stagesReplayed: [], agentsUsed: 5, reviewVerdict: 'accept', reviewedSha: SHA }, over)
+  const wrote = (r, re) => r.calls.writerPrompts.some((p) => re.test(p))
+
+  const skip = await runGo({ onWorkflow: child({}) })
+  check('17a an in-harness accept of the reported commit skips the separate review', skip.calls.review.length === 0)
+  check('17b ...after exactly one token probe', skip.calls.probe.length === 1 && skip.calls.seq.indexOf('probe') < skip.calls.seq.indexOf('write:accepted'))
+  check('17c ...and the acceptance names what accepted it, and at which commit',
+    wrote(skip, /accepted by the in-harness adversarial review \(quality-reviewer\) at abc1234def56/))
+  check('17d the task still lands', skip.report.completed === true && skip.calls.writer.some((w) => w.toState === 'accepted'))
+  check('17e the skip is counted', skip.report.escalation.reviewSkipped === 1)
+
+  const moved = await runGo({ onWorkflow: child({ commitSha: 'fff0000aaa1111' }) })
+  check('17f a commit after the review (a fix, or the verify stage) is reviewed as before', moved.calls.review.length === 1 && moved.report.escalation.reviewSkipped === 0)
+
+  const noVerdict = await runGo({ onWorkflow: child({ reviewVerdict: undefined, reviewedSha: undefined }) })
+  check('17g a harness that recorded no verdict is reviewed as before', noVerdict.calls.review.length === 1 && noVerdict.calls.probe.length === 0)
+
+  const noToken = await runGo({ onWorkflow: child({}), onProbe: () => ({ token: 'absent' }) })
+  check('17h an unobserved clean-checkout token runs the full review', noToken.calls.review.length === 1 && noToken.report.escalation.reviewSkipped === 0)
+  check('17i ...and says why', noToken.logs.some((l) => /clean-checkout token was not observed/.test(l)))
+
+  const panel = await runGo({ goArgs: { escalateReview: true }, onWorkflow: (w, n, kind) => (kind === 'review'
+    ? { ok: true, transition: 'accepted', commitSha: 'n/a', rejectionIncrement: 0, notes: 'panel ok', stagesRan: [], stagesReplayed: [], agentsUsed: 4 }
+    : child({})()) })
+  check('17j with the review panel on, the panel still runs', panel.calls.workflow.some((w) => w.kind === 'review') && panel.report.escalation.reviewSkipped === 0)
+
+  const legacy = await runGo({ goArgs: { escalate: false } })
+  check('17k single-agent dispatch carries no verdict and is reviewed', legacy.calls.review.length === 1 && legacy.calls.probe.length === 0)
+
+  const direct = await runGo({ tasks: [{ stem: 't1', slug: 'none' }], onWorkflow: child({}) })
+  check('17l a non-code task is always reviewed (it has no adversarial stage)', direct.calls.review.length === 1 && direct.report.escalation.reviewSkipped === 0)
+
+  const bogus = await runGo({ onWorkflow: child({ reviewedSha: 'n/a', commitSha: 'n/a' }) })
+  check('17m a placeholder sha never counts as the reviewed commit', bogus.calls.review.length === 1)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 18. The conflict resolver resolves the task's ROLE the same way dispatch does (3.7.0). Before, the
+// role went straight into agentType, so a role that is a skill would have thrown at the runtime.
+// ---------------------------------------------------------------------------------------------
+{
+  const conflict = (resolverAgent) => ({ exitCode: 7, outcome: 'resolver-needed', note: '', resolverWorktree: '/r/.acfwhip/run/integ', resolverBranch: '', resolverAgent, resolverConflictedFiles: 'src/a.go', resolverConflictingCommits: '' })
+  const onIntegrate = (agentName) => (stem, post) => (post ? null : conflict(agentName))
+  const RESOLVED = { ok: true, transition: 'none', commitSha: 'n/a', rejectionIncrement: 0, notes: 'resolved, 1 staged', resolved: true, staged: 1, stagesRan: [], stagesReplayed: [], agentsUsed: 1 }
+  const roles = { agents: ['quality-reviewer', 'whippet'], skills: ['go-engineer'] }
+
+  // The integrator always reports the task's Assigned Agent as resolverAgent (integrate-lpcas prints it),
+  // so the realistic case names the task's own role — here a skill.
+  const single = await runGo({ ...roles, onIntegrate: onIntegrate('go-engineer'), goArgs: { escalate: false } })
+  check('18a a skill-role task\'s conflict is resolved by whippet', single.calls.resolverOpts[0] && single.calls.resolverOpts[0].agentType === 'whippet')
+  const resolverText = ((single.calls.legacyPrompts.find((x) => /You are the conflict resolver/.test(x.prompt))) || {}).prompt || ''
+  check('18a2 ...told to load the task\'s role skill first', /ROLE SKILL: load the `go-engineer` skill first/.test(resolverText))
+  const child = await runGo({ ...roles, onIntegrate: onIntegrate('go-engineer'), onWorkflow: (w, n, kind) => (kind === 'resolve' ? RESOLVED : { ok: true, transition: 'completed', commitSha: 'abc', rejectionIncrement: 0, notes: 'done', deliverableFiles: [], stagesRan: [], stagesReplayed: [], agentsUsed: 4 }) })
+  const rc = child.calls.workflow.find((w) => w.kind === 'resolve')
+  check('18b ...and so is the resolve harness', !!rc && rc.agentType === 'whippet')
+  check('18b2 ...whose BASE also names the role skill', !!rc && /ROLE SKILL: load the `go-engineer` skill first/.test(rc.basePrompt))
+  const noName = await runGo({ ...roles, onIntegrate: onIntegrate(''), goArgs: { escalate: false } })
+  const noNameText = ((noName.calls.legacyPrompts.find((x) => /You are the conflict resolver/.test(x.prompt))) || {}).prompt || ''
+  check('18b3 with no resolver named, the task\'s own role decides the same way', noName.calls.resolverOpts[0] && noName.calls.resolverOpts[0].agentType === 'whippet'
+    && /ROLE SKILL: load the `go-engineer` skill first/.test(noNameText))
+  const named = await runGo({ agents: ['quality-reviewer', 'whippet', 'go-engineer'], onIntegrate: onIntegrate('go-engineer'), goArgs: { escalate: false } })
+  check('18c a resolver the integrator names is honoured when installed', named.calls.resolverOpts[0] && named.calls.resolverOpts[0].agentType === 'go-engineer')
+  const namedText = ((named.calls.legacyPrompts.find((x) => /You are the conflict resolver/.test(x.prompt))) || {}).prompt || ''
+  check('18c2 ...and is not handed the task\'s role skill (it is its own agent)', namedText.length > 0 && !/ROLE SKILL/.test(namedText))
+  const ghost = await runGo({ agents: ['quality-reviewer'], onIntegrate: onIntegrate('ghost-engineer'), goArgs: { escalate: false } })
+  check('18d a resolver name that matches nothing never reaches agentType', ghost.calls.resolverOpts[0] && !('agentType' in ghost.calls.resolverOpts[0]))
 }
 
 console.log(`\nphase11-escalation: ${PASS} passed, ${FAIL} failed`)

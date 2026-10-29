@@ -1,7 +1,7 @@
 ---
 name: whip-init
-description: Initialize ACF Whip backlog workflow in a project (task store, quality gates, agents, CLAUDE.md sections)
-argument-hint: "[--with-specialists]"
+description: Initialize ACF Whip backlog workflow in a project (task store, quality gates, agents, role skills, CLAUDE.md sections)
+argument-hint: "[--with-specialists] [--backend=<stack>] [--frontend=<stack>]"
 allowed-tools:
   - Bash
   - Write
@@ -15,17 +15,21 @@ allowed-tools:
 # /whip-init - Initialize Backlog Workflow
 
 Sets up the acf-whip backlog workflow in the current project. It has to be run explicitly: the
-SessionStart hook installs the managed docs and nothing else, so the task store, agents and quality
-gates all come from this skill.
+SessionStart hook installs the managed docs and nothing else, so the task store, agents, role skills
+and quality gates all come from this skill.
 
 ## Purpose
 
 - Create the `.backlog/` directory structure (9 state folders).
 - Generate the universal agents into `.claude/agents/` from the plugin's patterns, filled in for this
-  project's stack rather than copied verbatim.
-- With `--with-specialists`, also generate specialist agents (python-engineer, react-engineer, ...)
-  for the detected stack, so no separate `/whip-add-agents` run is needed.
-- Generate agent manifests in `docs/agents/` (Priority 1/2/3 structure).
+  project's stack rather than copied verbatim. They include `whippet`, the worker `/go` runs a task on
+  when the task's role is a role skill.
+- Offer to delete `.claude/agents/workflow-architect.md`, which acf-whip no longer uses (3.7.0).
+- With `--with-specialists`, also write **role skills** (`.claude/skills/python-engineer/SKILL.md`,
+  `react-engineer`, ...) for the detected stack, so no separate `/whip-add-skills` run is needed. It
+  never writes specialist agent files.
+- Generate agent manifests in `docs/agents/` (Priority 1/2/3 structure), one per universal agent that
+  has a manifest pattern and one per role skill.
 - Install the pre-commit config and quality-gates docs for the detected stack.
 - Install the core docs under `docs/acf/` (the SessionStart hook keeps the managed ones current).
 - Add the Pure Delegation and Backlog Workflow sections to `CLAUDE.md`, creating the file if needed.
@@ -45,7 +49,7 @@ cannot be read, report which one.
 
 ### Step 1: Detect Tech Stack
 
-Detect the language stack with the plugin's detector (the same one `/whip-add-agents` runs, so the
+Detect the language stack with the plugin's detector (the same one `/whip-add-skills` runs, so the
 two skills never disagree). Run it from the project root. A `--backend=` or `--frontend=` flag the
 user passed overrides detection for that slot; set `FLAGS` to those flags verbatim, or leave it empty:
 
@@ -60,8 +64,8 @@ variables do not survive between steps.
 
 | Key | Values | Used by |
 |-----|--------|---------|
-| `backend` | `go`, `python`, `nodejs`, empty | Step 6.5 backend specialist |
-| `frontend` | `nextjs`, `react`, `vue`, empty | Step 6.5 frontend specialist |
+| `backend` | `go`, `python`, `nodejs`, empty | Step 6.5 backend role skill |
+| `frontend` | `nextjs`, `react`, `vue`, empty | Step 6.5 frontend role skill |
 | `node_framework` | `express`, `fastify`, `nestjs`, `none` (plain Node.js) | Step 6.5 `{framework}` |
 | `node_test_runner` | `vitest`, `jest`, `mocha`, `node --test`, `npm test`, `none` | Step 6.5 `{test-runner}` |
 | `node_typescript` | `true` only with `tsconfig.json` or a `typescript` dependency | Step 6.5 `{type-checker}` |
@@ -78,9 +82,9 @@ A `package.json` with no Express/Fastify/NestJS/Next/React/Vue is still a Node.j
 fill a `node_*` value the detector did not report: a plain project has no ESLint, no TypeScript and
 no build step, and an agent told it does fails every gate.
 
-**Each specialist reads its own gates.** One `gate_stack` cannot serve a polyglot repo: a React app
-next to a FastAPI backend would be sent to ruff, mypy and pytest. So the backend specialist reads
-`docs/development/quality-gates-<gate_stack>.md` and a frontend specialist reads
+**Each role reads its own gates.** One `gate_stack` cannot serve a polyglot repo: a React app
+next to a FastAPI backend would be sent to ruff, mypy and pytest. So the backend role reads
+`docs/development/quality-gates-<gate_stack>.md` and a frontend role reads
 `docs/development/quality-gates-<frontend_gate_stack>.md`, which is always `quality-gates-nodejs.md`.
 When the backend is Node.js too, the two are the same file.
 
@@ -105,7 +109,7 @@ Use AskUserQuestion to gather preferences:
 | **Priority System** | 3-level (high/medium/low) or 5-level (blocker/critical/high/medium/low) | 3-level (smaller projects), 5-level (team > 5) | `priority_system` |
 | **Coverage Thresholds** | 60% (rapid prototyping), 80% (standard), 95% (critical systems) | 80% | `coverage_threshold` |
 | **Quality Gate Strictness** | Standard (10 retry attempts), Aggressive (5 retry attempts) | Standard | `max_retries` |
-| **DevOps Agent** | "Yes, create devops" (for Docker/K8s/CI/CD), "No, skip devops" (add later via /whip-add-agents) | "Yes" if `suggest_devops=true`, else "No" | `create_devops` |
+| **DevOps Role Skill** | "Yes, create devops" (a `devops` role skill for Docker/K8s/CI/CD work), "No, skip devops" (add later via /whip-add-skills) | "Yes" if `suggest_devops=true`, else "No" | `create_devops` |
 
 Only offer the Task Store question when the user asks about it or a non-files store is already
 configured; otherwise skip it. `files` is the right default for almost everyone.
@@ -176,7 +180,7 @@ non-files store:
 3. **Skip Step 3 entirely** (a non-files store has no `.backlog/`), and in Step 3.5a drop the
    `.backlog/.acfw-run.json` line. Keep the `.acfwhip/run/` and `.acfwhip/specs/` entries: they
    cover the run state on every backend.
-   Everything else (agents, quality gates, docs) runs unchanged.
+   Everything else (agents, role skills, quality gates, docs) runs unchanged.
 
 ### Step 3: Create .backlog/ Structure (files store only)
 
@@ -260,8 +264,8 @@ the values are and why, and let them decide.
 > integration oracle. Ignore only `run/` and `specs/`.
 
 **3.5b: `.worktreeinclude` manifest.** If there is none, scaffold a starter manifest listing the
-untracked dev files to copy or symlink into each fresh worktree, so specialists can run a full dev
-sandbox. The default mode is **copy**; `link:` symlinks, and `secret:` copies with stripped perms.
+untracked dev files to copy or symlink into each fresh worktree, so the agent working a task can run
+a full dev sandbox. The default mode is **copy**; `link:` symlinks, and `secret:` copies with stripped perms.
 Every listed path must be git-ignored: a tracked path is a hard error. Large dependency trees are
 copied too (isolated, race-free). Switch a line to `link:` only if tasks never run installs inside
 the worktree.
@@ -439,7 +443,7 @@ for pair in "${gate_stack}:${gates_doc}" "${frontend_gate_stack}:${frontend_gate
   fi
 done
 if [ -n "$frontend_gate_stack" ] && [ -n "$gate_stack" ] && [ "$frontend_gate_stack" != "$gate_stack" ]; then
-  echo "NOTE: $f runs the ${gate_stack} hooks only. The ${frontend} app's gates are in docs/development/quality-gates-${frontend_gate_stack}.md, which its specialist runs."
+  echo "NOTE: $f runs the ${gate_stack} hooks only. The ${frontend} app's gates are in docs/development/quality-gates-${frontend_gate_stack}.md, which the frontend role runs."
 fi
 # Only the copy written just now. An existing config is the operator's, never edited here.
 if [ "$wrote" = 1 ]; then
@@ -523,7 +527,7 @@ Create directories if missing.
 
 ### Step 5.5: Repository Analysis for Agent Customization
 
-Collect project data before generating agents:
+Collect project data before generating agents and role skills:
 
 ```bash
 # Tech stack: From Step 1 (backend, frontend, frameworks)
@@ -544,27 +548,30 @@ Collect project data before generating agents:
 # Deployment: has_k8s → "kubernetes" | has_docker + swarm|stack → "docker-swarm" | has_docker → "docker-compose"
 ```
 
-Store values for agent generation (Step 6).
+Store values for Steps 6 and 6.5.
 
 ### Step 6: Generate Universal Agents from Patterns
 
-Create `.claude/agents/` if it is missing, then generate 7-8 agents from the patterns in `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/universal/{agent}-pattern.md`:
+Create `.claude/agents/` if it is missing, then generate 7 agents from the patterns in `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/universal/{agent}-pattern.md`:
 
-**Always generate**: task-engineer, quality-reviewer, lean-architect, precommit, retro, research-agent, workflow-architect
-**Conditional**: devops (if `create_devops=true`)
+**Always generate**: task-engineer, quality-reviewer, lean-architect, precommit, retro, research-agent, whippet
+
+`whippet` is the worker. `/go` runs a task on the installed agent its role names; when no agent of
+that name is installed, it runs the task on `whippet`, which loads the role skill
+`.claude/skills/<role>/SKILL.md` first (Step 6.5 writes those). `devops` is no longer an agent: it is a
+role skill, written in Step 6.5 when `create_devops=true`.
 
 **Customization variables per agent**:
 
 | Agent | Template Variables | Examples |
 |-------|-------------------|----------|
-| **task-engineer** | `{backend_stack}`, `{frontend_stack}`, `{backend_agent}`, `{frontend_agent}`, `{priority_system}`, `{database_stack}`, `{type_signature_example}`, `{bad_example_code}` | go-engineer, 3-level, postgresql, Go type signatures |
+| **task-engineer** | `{backend_stack}`, `{frontend_stack}`, `{backend_role}`, `{frontend_role}`, the other `{*_role}` values its pattern lists, `{priority_system}`, `{database_stack}`, `{infrastructure}`, `{type_signature_example}`, `{bad_example_code}` | go-engineer, 3-level, postgresql, Go type signatures. Each `{*_role}` must name a role the project will have: one Step 6.5 writes or one already installed. Leave out a conditional row with no role; the pattern's `whippet` row covers work no role fits |
 | **quality-reviewer** | `{backend_stack}`, `{frontend_stack}`, `{coverage_threshold}`, `{api_coverage}`, `{core_coverage}`, `{backend_linter}`, `{backend_test_runner}`, `{frontend_linter}` | Coverage 80% → api 90-95%, golangci-lint, go test |
 | **lean-architect** | `{backend_stack}`, `{frontend_stack}`, `{database_stack}`, `{infrastructure}`, `{has_microservices}`, `{has_event_driven}`, `{project_name}` | kubernetes, microservices=true |
 | **precommit** | `{backend_stack}`, `{frontend_stack}`, `{backend_linter}`, `{backend_formatter}`, `{pre_commit_config_path}` | golangci-lint, gofmt, .pre-commit-config.yaml |
 | **retro** | `{project_name}`, `{has_sla_priorities}` | sla=true if 5-level |
 | **research-agent** | `{project_name}` | Replace project references |
-| **workflow-architect** | `{project_name}` | Replace project references. Do **not** add a `model:` pin: `/go` dispatches it with no model option, so it runs on the session model. |
-| **devops** | `{LOCAL_ORCHESTRATION}`, `{DEPLOYMENT_TARGET}`, `{CI_TOOL}`, `{MONITORING_STACK}`, `{CLOUD_PROVIDER}`, `{HAS_K8S}`, `{PROJECT_NAME}`, `{ORCHESTRATION_RESPONSIBILITY}`, `{K8S_DELEGATION_SECTION}` | docker-compose, github-actions, prometheus-grafana, gke |
+| **whippet** | `{project_name}` | Replace project references. Keep the template's `model: sonnet` unless the project wants another: `/go` runs `whippet` on the `model:` its frontmatter declares. |
 
 **Coverage threshold logic**: 95% → api 95-98%, core 95% | 80% → api 90-95%, core 90% | 60% → api 75-80%, core 70%
 
@@ -575,49 +582,116 @@ such tool; write "none" there, never `eslint` or `tsc`.
 
 Write generated agents to `.claude/agents/{agent}.md`.
 
-### Step 6.5: Generate Specialized Agents (if --with-specialists flag)
+**An installed `workflow-architect` is unused.** Until 3.7.0, `/whip-init` installed a
+`workflow-architect` agent that wrote a harness for every task. `/go` now runs the shipped harness and
+never dispatches it, and `/whip-doctor` reports the file as `WARN unused-agent`. If it is there, offer
+to delete it (AskUserQuestion), and delete it only on a yes:
+
+```bash
+f=.claude/agents/workflow-architect.md
+if [ -f "$f" ]; then
+  echo "NOTE: $f is unused since acf-whip 3.7.0 (/go runs the shipped harness without an architect)."
+fi
+# On a yes only. git rm stages the deletion of a tracked copy; an untracked one is simply removed.
+# git ls-files --error-unmatch "$f" >/dev/null 2>&1 && git rm -q "$f" || rm -f "$f"
+```
+
+On a no, leave the file. It does no harm, and the doctor keeps naming it.
+
+### Step 6.5: Write Role Skills
+
+A **role skill** is `.claude/skills/<role>/SKILL.md`, with frontmatter `name`, `description` and
+`user-invocable: false`. A task's `Assigned Agent` names its role. `/go` runs the task on `whippet`,
+which loads that skill before it starts. An installed agent of the same name
+(`.claude/agents/<role>.md`) wins over the skill, so a project with specialist agents keeps running
+them until it converts them with `/whip-add-skills --migrate`. This step never writes an agent file.
+
+Two kinds of role skill come from here:
+- **devops**, when `create_devops=true` (Step 2), whatever the flag.
+- **The stack's roles** (backend, frontend, infrastructure), only with `--with-specialists`.
 
 **Check if `--with-specialists` flag is present**:
 
 ```bash
 if [[ "$*" == *"--with-specialists"* ]]; then
-    echo "🚀 --with-specialists flag detected - generating specialized agents..."
+    echo "🚀 --with-specialists flag detected - writing role skills for the detected stack..."
     with_specialists=true
 else
-    echo "📋 Universal agents only (use --with-specialists for auto-generation)"
+    echo "📋 No stack role skills (use --with-specialists, or run /whip-add-skills later)"
     with_specialists=false
 fi
 ```
 
-**If `with_specialists=true`**, auto-generate specialized agents based on Step 1 tech stack detection:
+**Which roles to write.** Never overwrite an existing role skill, and never write one whose name is an
+installed agent: the agent would win at dispatch and the skill would never load.
 
-**Backend Specialist Mapping**:
+```bash
+roles=()
+[ "$create_devops" = true ] && roles+=(devops)
+if [ "$with_specialists" = true ]; then
+  [ -n "$backend" ] && roles+=("${backend}-engineer")
+  [ -n "$frontend" ] && roles+=("${frontend}-engineer")
+  { [ "$has_docker" = true ] || [ "$has_k8s" = true ]; } && roles+=("infrastructure-engineer")
+fi
+created_roles=()
+for r in ${roles[@]+"${roles[@]}"}; do
+  if [ -f ".claude/agents/$r.md" ]; then
+    echo "NOTE: .claude/agents/$r.md is installed and runs $r tasks; no skill written. /whip-add-skills --migrate converts it."
+    continue
+  fi
+  if [ -f ".claude/skills/$r/SKILL.md" ]; then
+    echo "✓ .claude/skills/$r/SKILL.md exists, left as is"
+    continue
+  fi
+  created_roles+=("$r")
+done
+echo "Role skills to write: ${created_roles[*]:-none}"
+```
 
-| Detection | Agent Created | Template | Output |
-|-----------|--------------|----------|--------|
-| `backend="python"` | python-engineer | `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/specialist/backend-agent-pattern.md` | `.claude/agents/python-engineer.md` |
-| `backend="go"` | go-engineer | `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/specialist/backend-agent-pattern.md` | `.claude/agents/go-engineer.md` |
-| `backend="nodejs"` | nodejs-engineer | `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/specialist/backend-agent-pattern.md` | `.claude/agents/nodejs-engineer.md` |
+**DevOps Role Skill** (if `create_devops=true`):
 
-**Frontend Specialist Mapping**:
+| Role | Template | Output |
+|------|----------|--------|
+| devops | `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/devops-skill-pattern.md` | `.claude/skills/devops/SKILL.md` |
 
-| Detection | Agent Created | Template | Output |
-|-----------|--------------|----------|--------|
-| `frontend="nextjs"` | nextjs-engineer | `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/specialist/frontend-agent-pattern.md` | `.claude/agents/nextjs-engineer.md` |
-| `frontend="react"` | react-engineer | `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/specialist/frontend-agent-pattern.md` | `.claude/agents/react-engineer.md` |
-| `frontend="vue"` | vue-engineer | `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/specialist/frontend-agent-pattern.md` | `.claude/agents/vue-engineer.md` |
+Its variables are `{LOCAL_ORCHESTRATION}`, `{DEPLOYMENT_TARGET}`, `{CI_TOOL}`, `{MONITORING_STACK}`,
+`{CLOUD_PROVIDER}`, `{HAS_K8S}` and `{PROJECT_NAME}`, from Steps 1 and 5.5 (e.g. docker-compose,
+kubernetes, github-actions, prometheus-grafana, gke). `{ORCHESTRATION_RESPONSIBILITY}` and
+`{K8S_DELEGATION_SECTION}` come from the pattern's own "Pattern Replacements" section.
 
-**Infrastructure Specialist Mapping**:
+**If `with_specialists=true`**, write role skills based on Step 1 tech stack detection:
 
-| Detection | Agent Created | Template | Output |
-|-----------|--------------|----------|--------|
-| `has_k8s=true` OR `has_docker=true` | infrastructure-engineer | `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/specialist/infrastructure-agent-pattern.md` | `.claude/agents/infrastructure-engineer.md` |
+**Backend Role Mapping**:
+
+| Detection | Role | Template | Output |
+|-----------|------|----------|--------|
+| `backend="python"` | python-engineer | `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/backend-skill-pattern.md` | `.claude/skills/python-engineer/SKILL.md` |
+| `backend="go"` | go-engineer | `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/backend-skill-pattern.md` | `.claude/skills/go-engineer/SKILL.md` |
+| `backend="nodejs"` | nodejs-engineer | `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/backend-skill-pattern.md` | `.claude/skills/nodejs-engineer/SKILL.md` |
+
+**Frontend Role Mapping**:
+
+| Detection | Role | Template | Output |
+|-----------|------|----------|--------|
+| `frontend="nextjs"` | nextjs-engineer | `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/frontend-skill-pattern.md` | `.claude/skills/nextjs-engineer/SKILL.md` |
+| `frontend="react"` | react-engineer | `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/frontend-skill-pattern.md` | `.claude/skills/react-engineer/SKILL.md` |
+| `frontend="vue"` | vue-engineer | `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/frontend-skill-pattern.md` | `.claude/skills/vue-engineer/SKILL.md` |
+
+**Infrastructure Role Mapping**:
+
+| Detection | Role | Template | Output |
+|-----------|------|----------|--------|
+| `has_k8s=true` OR `has_docker=true` | infrastructure-engineer | `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/infrastructure-skill-pattern.md` | `.claude/skills/infrastructure-engineer/SKILL.md` |
+
+The detector reports no data stack, so this step writes no data role skill. For one (`data-engineer`,
+from `content/skill-patterns/data-skill-pattern.md`), run `/whip-add-skills` with its `--data=` flag.
 
 **Template Variable Replacements**:
 
-**For backend agents** (python/go/nodejs):
+**For backend role skills** (python/go/nodejs):
 - `{stack}` → detected backend value ("python", "go", "nodejs")
-- `{language}` → language name ("Python", "Go", "Node.js")
+- `{language}`, `{Language}` → language name ("Python", "Go", "Node.js")
+- `{database}` → Step 5.5's database ("PostgreSQL", "MongoDB"); drop it from the description when there is none
 - `{framework}` → framework examples:
   - Python: "FastAPI, Django, Flask"
   - Go: "Gin, Echo, Chi"
@@ -647,53 +721,38 @@ fi
 **Node.js: an empty `node_*_cmd` drops that slot.** Remove its line from the command block and its
 term from the one-liner. A plain Node.js project (`node_framework='none'`, `"test": "node --test"`)
 ends up with `npm test` alone. Never write `eslint`, `prettier` or `tsc` into a project that does not
-have them: the agent can then only fail that gate or skip it.
+have them: the worker can then only fail that gate or skip it.
 
-**For frontend agents** (nextjs/react/vue):
+**For frontend role skills** (nextjs/react/vue):
 - `{stack}` → detected frontend value ("nextjs", "react", "vue")
+- `{language}`, `{Language}` → "TypeScript" when `node_typescript=true`, else "JavaScript"
 - `{framework}` → framework name ("Next.js", "React", "Vue.js")
-- `{build-tool}` → build tools:
-  - Next.js: "next build"
-  - React: "vite" (or "webpack")
-  - Vue: "vite" (or "vue-cli")
+- `{build}` → `node_build_cmd` (empty: drop the slot)
 - `{linter}` → `node_lint_cmd` (empty: drop the slot)
 - `{formatter}` → `node_format_cmd` (empty: drop the slot)
+- `{type-checker}` → `node_typecheck_cmd` (empty: drop the slot)
 - `{test-runner}` → `node_test_cmd` (empty: drop the slot)
 
-**For infrastructure agent**:
-- `{orchestration}` → detected_orchestration ("docker-compose", "kubernetes", "docker-swarm")
-- `{deployment_target}` → deployment environment from Step 5.5
-- `{cloud_provider}` → detected cloud ("gke", "eks", "aks", "none")
-- `{ci_tool}` → detected_ci_tool ("github-actions", "gitlab-ci", "circleci", "jenkins")
-- `{monitoring_stack}` → detected monitoring ("prometheus-grafana", "datadog", "newrelic")
+**For the infrastructure role skill**:
+- The template names the skill `infrastructure-engineer`; it has no `{stack}` slot
+- `{language}`, `{Language}` → the backend's values; `{framework}` → the platform it configures
+  (Kubernetes when `has_k8s=true`, else Docker Compose); `{database}` → the backend's
+- The gate command slots → the backend's, since this role reads the backend's gates doc
 
 **Generation Process**:
-1. Read template from `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/specialist/{type}-agent-pattern.md`
+1. Read the role's template from `${CLAUDE_PLUGIN_ROOT}/content/skill-patterns/{type}-skill-pattern.md`
+   and take the fenced block under `## Skill Template`
 2. Replace all template variables with detected values
-3. Write customized agent to `.claude/agents/{stack}-engineer.md`
-4. Store created specialist list for Step 7 manifest generation
+3. Write the skill to `.claude/skills/{role}/SKILL.md` (create the directory), only for a role in
+   `created_roles[]`
+4. Keep `created_roles[]` for Step 7 manifest generation
 
-**Tracking for Step 7**:
 ```bash
-# Store created specialists in array
-created_specialists=()
-
-if [ "$backend" != "" ]; then
-  created_specialists+=("${backend}-engineer")
-fi
-
-if [ "$frontend" != "" ]; then
-  created_specialists+=("${frontend}-engineer")
-fi
-
-if [ "$has_docker" = true ] || [ "$has_k8s" = true ]; then
-  created_specialists+=("infrastructure-engineer")
-fi
-
-echo "✅ Created ${#created_specialists[@]} specialized agents: ${created_specialists[*]}"
+echo "✅ Wrote ${#created_roles[@]} role skills: ${created_roles[*]:-none}"
 ```
 
-**Result**: 1-3 specialist agents for the detected stack. Step 7 writes their manifests.
+**Result**: 0-4 role skills (devops, plus 1-3 for the detected stack with the flag). Step 7 writes
+their manifests.
 
 ---
 
@@ -729,9 +788,10 @@ the standard directories.
 
 #### Universal Agent Manifests (Always Created)
 
-**Generate 6-7 universal manifests**:
+**Generate 6 universal manifests**, one per universal agent except `whippet`, which has none of its
+own: it reads the manifest of the role skill it loads.
 
-**Template**: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/universal-manifest-pattern.md` or `devops-manifest-pattern.md`
+**Template**: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/universal-manifest-pattern.md`
 
 | Manifest | Customizations |
 |----------|----------------|
@@ -742,24 +802,26 @@ the standard directories.
 | **precommit** | Reference `.pre-commit-config.yaml` from Step 4 |
 | **retro** | SLA compliance metrics if 5-level priorities |
 | **research-agent** | Project name |
-| **devops** | `{CONDITIONAL_DOCS_P1}` from docs/operations/ scan (deployment.md, monitoring.md, environment.md, troubleshooting.md), `{CONDITIONAL_DOCS_P2}` from docs/operations/ci-cd.md + docs/architecture/service-architecture.md + docs/development/local-development.md, `{CONDITIONAL_QUALITY_GATES}` based on detected_orchestration (docker-compose/k8s validation), infrastructure values from Step 5.5, `{CURRENT_DATE}` |
 
-#### Specialist Agent Manifests (If --with-specialists)
+#### Role Skill Manifests
 
-**If `with_specialists=true` (from Step 6.5)**, generate manifests for created specialists:
+Each role skill Step 6.5 wrote (`created_roles[]`) points at its manifest, `docs/agents/{role}.md`.
+Generate one per role, and leave an existing manifest as it is:
 
-**Process**: For each specialist in `created_specialists[]` array:
+**Process**: For each role in `created_roles[]`:
 1. Read appropriate template:
-   - Backend specialists: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/backend-manifest-pattern.md`
-   - Frontend specialists: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/frontend-manifest-pattern.md`
-   - Infrastructure specialist: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/infrastructure-manifest-pattern.md`
+   - devops: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/devops-manifest-pattern.md`
+   - Backend roles: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/backend-manifest-pattern.md`
+   - Frontend roles: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/frontend-manifest-pattern.md`
+   - Infrastructure role: `${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/manifests/infrastructure-manifest-pattern.md`
 2. Replace template variables with project-specific values
-3. Write to `docs/agents/{stack}-engineer.md`
+3. Write to `docs/agents/{role}.md`
 
-**Specialist Manifest Templates**:
+**Role Manifest Templates**:
 
-| Specialist | Template | Variables Replaced |
+| Role | Template | Variables Replaced |
 |-----------|----------|-------------------|
+| **devops** | devops-manifest-pattern.md | `{CONDITIONAL_DOCS_P1}` from docs/operations/ scan (deployment.md, monitoring.md, environment.md, troubleshooting.md), `{CONDITIONAL_DOCS_P2}` from docs/operations/ci-cd.md + docs/architecture/service-architecture.md + docs/development/local-development.md, `{CONDITIONAL_QUALITY_GATES}` based on detected_orchestration (docker-compose/k8s validation), infrastructure values from Step 5.5, `{CURRENT_DATE}` |
 | **python-engineer** | backend-manifest-pattern.md | `{stack}=python`, `{language}=Python`, `{framework}=FastAPI/Django/Flask`, `{linter}=ruff`, `{test_runner}=pytest`, `{type_checker}=mypy`, quality gates path |
 | **go-engineer** | backend-manifest-pattern.md | `{stack}=go`, `{language}=Go`, `{framework}=Gin/Echo/Chi`, `{linter}=golangci-lint`, `{test_runner}=go test`, `{type_checker}=built-in`, quality gates path |
 | **nodejs-engineer** | backend-manifest-pattern.md | `{stack}=nodejs`, `{language}=Node.js`, `{framework}`=`node_framework` (`none`: plain Node.js), `{linter}`=`node_lint_cmd`, `{test_runner}`=`node_test_cmd`, `{type_checker}`=`node_typecheck_cmd`, `{build}`=`node_build_cmd` (an empty one drops that slot), quality gates path |
@@ -768,35 +830,37 @@ the standard directories.
 | **vue-engineer** | frontend-manifest-pattern.md | `{stack}=vue`, `{framework}=Vue.js`, `{build_tool}=vite`, `{linter}`, `{formatter}`, `{test_runner}` from the `node_*_cmd` values (an empty one drops that slot), quality gates path |
 | **infrastructure-engineer** | infrastructure-manifest-pattern.md | `{orchestration}`, `{deployment_target}`, `{cloud_provider}`, `{ci_tool}`, `{monitoring_stack}` from Step 5.5, quality gates path |
 
-**Additional customizations for all specialist manifests**:
-- Priority 1 docs: Link to that specialist's own quality gates, the file Step 4 wrote. A backend
-  specialist reads `docs/development/quality-gates-{gate_stack}.md`. A frontend specialist reads
+**Additional customizations for the stack roles' manifests**:
+- Priority 1 docs: Link to that role's own quality gates, the file Step 4 wrote. A backend
+  role reads `docs/development/quality-gates-{gate_stack}.md`. A frontend role reads
   `docs/development/quality-gates-{frontend_gate_stack}.md` (`quality-gates-nodejs.md`), even when the
   backend is Go or Python: a react-engineer sent to ruff, mypy and pytest can pass none of them. The
-  infrastructure specialist reads the backend's.
+  infrastructure role reads the backend's.
 - Priority 2 docs: Link to architecture docs if they exist
 - Replace project-specific paths discovered via docs/README.md scan
 
 **Tracking**:
 ```bash
-echo "✅ Generated ${#created_specialists[@]} specialist manifests: ${created_specialists[*]}"
+echo "✅ Generated ${#created_roles[@]} role manifests: ${created_roles[*]:-none}"
 ```
 
-**Result**: 6-7 universal manifests plus 0-3 specialist manifests (with the flag). Each uses the
-Priority 1/2/3 structure (58-74% token reduction) and points at this project's own docs and stack.
+**Result**: 6 universal manifests plus one manifest per role skill Step 6.5 wrote (devops when
+chosen, 1-3 stack roles with the flag). Each uses the Priority 1/2/3 structure (58-74% token
+reduction) and points at this project's own docs and stack.
 
 ### Step 8: Generate .backlog/README.md
 
-Generate `.backlog/README.md` from the template, listing the installed agents:
+Generate `.backlog/README.md` from the template, listing the project's roles:
 ```bash
-# Scans .claude/agents/*.md
+# Roles: the role skills in .claude/skills/*/SKILL.md, plus any installed agent in .claude/agents/
+#   that is not one of acf-whip's universal agents (a specialist agent still runs its tasks)
 # Replaces {{IMPLEMENTER_AGENTS}} in template
 # Writes customized .backlog/README.md — ONLY when .backlog/README.md does not already exist
 ```
 
 **Never overwrite an existing `.backlog/README.md`.** Re-running `/whip-init` on a live project must
 not replace the team's gate commands, coverage thresholds and evidence rules with the sample's
-defaults. If it exists, update the agent-roster line in place exactly as `/whip-add-agents` does, and
+defaults. If it exists, update the roster line in place exactly as `/whip-add-skills` does, and
 leave the rest of the document alone.
 
 ### Step 8.25: Initialize CLAUDE.md if Missing
@@ -869,48 +933,52 @@ fi
 **General agent role**: Task decomposition, coordination, status tracking, quality enforcement
 **General agent CANNOT**: Write/modify/fix/refactor code
 
-### Specialist Agent Matrix
-| Domain | Agent | Responsibilities |
-|--------|-------|------------------|
-{AGENT_MATRIX_ROWS}
+### Role skills
+A task's `Assigned Agent` names its role. `/go` runs the task on the installed agent of that name
+(`.claude/agents/<role>.md`) when there is one; otherwise on `whippet`, which loads the role skill
+`.claude/skills/<role>/SKILL.md` first. An installed agent wins over a role skill of the same name.
+
+| Domain | Role | Responsibilities |
+|--------|------|------------------|
+{ROLE_ROWS}
 
 ### Delegation Protocol
 1. Receive request → Analyze domain
-2. Select specialist → Choose from matrix
+2. Select the role → Choose from the Role skills table
 3. Delegate with context → WHAT/WHY only, docs refs, quality criteria
 4. Coordinate → Track progress, enforce gates
-5. Never bypass → Use `/whip-add-agents` if no specialist
+5. Never bypass → Use `/whip-add-skills` if no role fits
 
-**Enforcement**: Pre-tool-use hook validates code mods only from specialists. Violations = rejection.
+**Enforcement**: `/go` runs each code task on its role, in the task's own worktree, and auto-rejects work that never entered one (no clean-checkout token, no worktree branch).
 **Speedup**: 3x+ through parallel execution, eliminates context pollution.
 ```
 
-**Generate {AGENT_MATRIX_ROWS}** from created agents:
+**Generate {ROLE_ROWS}** from the roles the project has:
 
-**Universal agents** (always included):
+**Role skills and specialist agents**:
 ```bash
-# Universal: Core/task-engineer, Quality/quality-reviewer, Architecture/lean-architect, Quality/precommit, Process/retro, Research/research-agent, Workflow/workflow-architect
-# DevOps: Infrastructure/devops/{detected_orchestration}, CI/CD ({detected_ci_tool}), monitoring (if create_devops=true)
-```
-
-**Specialist agents** (conditional based on `--with-specialists` flag):
-```bash
+# DevOps/devops: {detected_orchestration}, CI/CD ({detected_ci_tool}), monitoring (if create_devops=true)
 # If with_specialists=true:
-#   - Backend/{backend_stack}-engineer (from created_specialists[])
-#   - Frontend/{frontend_stack}-engineer (from created_specialists[])
-#   - Infrastructure/infrastructure-engineer (from created_specialists[] if has_docker or has_k8s)
+#   - Backend/{backend_stack}-engineer (from created_roles[])
+#   - Frontend/{frontend_stack}-engineer (from created_roles[])
+#   - Infrastructure/infrastructure-engineer (from created_roles[] if has_docker or has_k8s)
 # If with_specialists=false:
-#   - Backend/{backend_stack}-engineer (TBD via /whip-add-agents)
-#   - Frontend/{frontend_stack}-engineer (TBD via /whip-add-agents)
+#   - Backend/{backend_stack}-engineer (TBD via /whip-add-skills)
+#   - Frontend/{frontend_stack}-engineer (TBD via /whip-add-skills)
+# A role Step 6.5 skipped because a specialist agent of that name is installed: its row, marked "(agent)"
+# Work no role fits: whippet
 ```
 
-**Matrix generation logic**:
-1. Always add 6-7 universal agent rows
-2. If `with_specialists=true`: Add rows for each specialist in `created_specialists[]` array with "✓" prefix
-3. If `with_specialists=false`: Add rows with "(TBD via /whip-add-agents)" suffix
-4. Replace delegation protocol step 5 based on specialist status:
-   - If `with_specialists=true`: "Never bypass → All specialists installed, use appropriate agent"
-   - If `with_specialists=false`: "Never bypass → Use `/whip-add-agents` if no specialist"
+The other universal agents (task-engineer, quality-reviewer, lean-architect, precommit, retro,
+research-agent) are listed in the Backlog Workflow section (Step 9), not in this table.
+
+**Table generation logic**:
+1. Add a row for each role in `created_roles[]` with a "✓" prefix (devops among them when `create_devops=true`), and an "(agent)" row for each role Step 6.5 skipped because a specialist agent of that name is installed
+2. If `with_specialists=false`: Add the stack's rows with a "(TBD via /whip-add-skills)" suffix
+3. End with the `whippet` row, for work no role fits
+4. Replace delegation protocol step 5 based on role status:
+   - If `with_specialists=true`: "Never bypass → Every detected stack has a role; use the matching one"
+   - If `with_specialists=false`: "Never bypass → Use `/whip-add-skills` if no role fits"
 
 ### Step 9: Add CLAUDE.md Backlog Workflow Section
 
@@ -931,11 +999,11 @@ fi
 
 ACF Whip active. State machine: `pending → in-progress → completed → in-review → [accepted|rejected]` (blocked/retry paths exist).
 
-**Commands**: `/whip` (where you are and the one command to run next; `/whip "<goal>"` starts work; `/whip --auto "<goal>"` runs the whole cycle until a judge finds the goal met), `/task` (decompose), `/go` (execute your tasks), `/whip-doctor` (backlog integrity check; `--fix` auto-repairs), `/retro` (close a cycle, record lessons), `/whip-add-agents` (create specialists)
+**Commands**: `/whip` (where you are and the one command to run next; `/whip "<goal>"` starts work; `/whip --auto "<goal>"` runs the whole cycle until a judge finds the goal met), `/task` (decompose), `/go` (execute your tasks), `/whip-doctor` (backlog integrity check; `--fix` auto-repairs), `/retro` (close a cycle, record lessons), `/whip-add-skills` (write role skills; `--migrate` converts specialist agents into role skills)
 
 **Core Docs**: `docs/acf/backlog/workflow.md`, `docs/acf/backlog/recovery-runbook.md`, `docs/acf/backlog/task-template.md`, `docs/acf/style/task-descriptions.md`, `.backlog/README.md`
 
-**Universal Agents**: task-engineer (WHAT/WHY only), quality-reviewer (accept/reject), lean-architect (design, max 2-3 line snippets), retro (root cause analysis; proposes, never edits), precommit, research-agent (Perplexity/Context7), workflow-architect (authors the per-task child-workflow harness)
+**Universal Agents**: task-engineer (WHAT/WHY only), quality-reviewer (accept/reject), lean-architect (design, max 2-3 line snippets), retro (root cause analysis; proposes, never edits), precommit, research-agent (Perplexity/Context7), whippet (runs one task end to end; loads the task's role skill)
 
 **Quality Gates**: `docs/development/quality-gates-{gate_stack}.md`{IF frontend_gate_stack differs}, frontend: `docs/development/quality-gates-{frontend_gate_stack}.md`{ENDIF} | **Zero Bypass Tolerance**: No `--no-verify`, no skipping.
 
@@ -972,11 +1040,15 @@ fi
 Compare expected state (Steps 1-9) with actual state on disk:
 
 ```bash
-# 1. Check Universal Agents: expected_agents=(task-engineer quality-reviewer lean-architect precommit retro research-agent workflow-architect [+devops]) → missing_agents=[]
-# 2. Check Manifests: docs/agents/{agent}.md → missing_manifests=[]
-# 3. Check Core Docs: docs/acf/style/task-descriptions.md, docs/acf/backlog/task-template.md, docs/acf/backlog/workflow.md, docs/acf/backlog/recovery-runbook.md → missing_docs=[]
-# 4. Check Quality Gates: .pre-commit-config.yaml, docs/development/quality-gates-{gate_stack}.md, docs/development/quality-gates-{frontend_gate_stack}.md (when a frontend exists) → missing_quality_gates=[]
-# 5. Check CLAUDE.md Sections (if exists): "## Pure Delegation Architecture", "## Backlog Workflow", devops in matrix (if create_devops=true) → missing_claude_sections=[], outdated_claude_sections=[]
+# 1. Check Universal Agents: expected_agents=(task-engineer quality-reviewer lean-architect precommit retro research-agent whippet) → missing_agents=[]
+# 2. Check Role Skills: .claude/skills/devops/SKILL.md (if create_devops=true), .claude/skills/{role}/SKILL.md for each role in created_roles[] → missing_role_skills=[]
+# 3. Check Manifests: docs/agents/{agent}.md for the 6 universal agents with a manifest, docs/agents/{role}.md for each role skill → missing_manifests=[]
+# 4. Check Core Docs: docs/acf/style/task-descriptions.md, docs/acf/backlog/task-template.md, docs/acf/backlog/workflow.md, docs/acf/backlog/recovery-runbook.md → missing_docs=[]
+# 5. Check Quality Gates: .pre-commit-config.yaml, docs/development/quality-gates-{gate_stack}.md, docs/development/quality-gates-{frontend_gate_stack}.md (when a frontend exists) → missing_quality_gates=[]
+# 6. Check CLAUDE.md Sections (if exists): "## Pure Delegation Architecture", "## Backlog Workflow", devops in the Role skills table (if create_devops=true) → missing_claude_sections=[]
+#    A section written by an earlier release that still names workflow-architect, /whip-add-agents or a
+#    "Specialist Agent Matrix" is outdated: report it, never rewrite it (it may carry the team's edits) → outdated_claude_sections=[]
+# 7. Check Unused Agents: .claude/agents/workflow-architect.md kept after Step 6 asked → unused_agents=[]
 ```
 
 **Generate gap report** (if gaps found):
@@ -985,11 +1057,13 @@ Compare expected state (Steps 1-9) with actual state on disk:
 ⚠️  Gap Analysis: Missing ACF Artifacts
 
 🤖 Missing Universal Agents: {LIST} → Re-run /whip-init or generate from ${CLAUDE_PLUGIN_ROOT}/content/agent-patterns/universal/
-📚 Missing Agent Manifests: {LIST} → Re-run /whip-init or /whip-add-agents (58-74% token reduction)
+🧩 Missing Role Skills: {LIST} → Re-run /whip-init --with-specialists or run /whip-add-skills
+📚 Missing Agent Manifests: {LIST} → Re-run /whip-init or /whip-add-skills (58-74% token reduction)
 📖 Missing Core Documentation: {LIST} → Copy from ${CLAUDE_PLUGIN_ROOT}/content/
 🎯 Missing Quality Gates: {LIST} → Install from ${CLAUDE_PLUGIN_ROOT}/content/pre-commit-configs/
 📋 Missing CLAUDE.md Sections: {LIST} → Re-run /whip-init
-🔄 Outdated CLAUDE.md Content: {LIST} → Update agent matrix or re-run /whip-init
+🔄 Outdated CLAUDE.md Content: {LIST} → Update the section by hand (Step 8.5 shows the current Role skills text)
+🗑️  Unused Agents: {LIST} → git rm .claude/agents/workflow-architect.md
 ```
 
 **If no gaps**: `✅ No gaps detected - ACF Whip fully integrated`
@@ -1006,14 +1080,15 @@ Print this report. A line or span marked `{IF ...}` appears only when its condit
 📋 Core Docs: ✓ task-descriptions.md, ✓ research-documents.md, ✓ research-protocol.md, ✓ task-template.md, ✓ workflow.md, ✓ recovery-runbook.md, ✓ .backlog/README.md
 
 👥 Universal Agents (customized for {stack}):
-   ✓ task-engineer, quality-reviewer, lean-architect, retro, precommit, research-agent, workflow-architect
-{IF create_devops}   ✓ devops ({detected_orchestration}, {detected_ci_tool}, {detected_monitoring}, {detected_cloud}, {deployment_target})
+   ✓ task-engineer, quality-reviewer, lean-architect, retro, precommit, research-agent, whippet
+{IF workflow_architect_deleted}   ✓ removed .claude/agents/workflow-architect.md (unused since 3.7.0)
+{IF workflow_architect_kept}   ⚠️  kept .claude/agents/workflow-architect.md: unused since 3.7.0; /whip-doctor reports it
 
-{IF with_specialists}🎯 Specialized Agents (auto-generated from tech stack):
-{IF with_specialists}   ✓ {created_specialists[]} ({backend_stack}, {frontend_stack}, {infrastructure})
-{IF with_specialists}
-{IF with_specialists}📊 Manifests (Priority 1/2/3, 58-74% token reduction): ✓ docs/agents/{6-7 universal + N specialists}.md
-{IF NOT with_specialists}📊 Manifests (Priority 1/2/3, 58-74% token reduction): ✓ docs/agents/{7-8 agents}.md
+{IF created_roles}🎯 Role Skills (.claude/skills/, run on whippet):
+{IF create_devops}   ✓ devops ({detected_orchestration}, {detected_ci_tool}, {detected_monitoring}, {detected_cloud}, {deployment_target})
+{IF with_specialists}   ✓ {stack roles in created_roles[]} ({backend_stack}, {frontend_stack}, {infrastructure})
+{IF created_roles}
+📊 Manifests (Priority 1/2/3, 58-74% token reduction): ✓ docs/agents/{6 universal + N roles}.md
 
 {IF has_docs_index}📋 Documentation Hub: docs/README.md found → Agents will use it for discovery. Keep it updated.
 {IF NOT has_docs_index}📂 Documentation: Scanning standard directories. 💡 Create docs/README.md to help agents discover ALL docs.
@@ -1023,23 +1098,24 @@ Print this report. A line or span marked `{IF ...}` appears only when its condit
 {IF new_project}🔀 Integration mode: pinned ACFW_INTEGRATION_MODE=default (new project; accepted work lands on your local trunk, never pushed)
 {IF NOT new_project}🔀 Integration mode: left as found ({pinned value, or "unpinned: /whip will ask you to pin it"})
 
-📋 CLAUDE.md: {created|enhanced} with ✓ ACF definition{if_created}, ✓ Pure Delegation Architecture, ✓ Agent matrix ({total_agents} agents), ✓ Backlog Workflow, ✓ Enforcement: General agent CANNOT modify code
+📋 CLAUDE.md: {created|enhanced} with ✓ ACF definition{if_created}, ✓ Pure Delegation Architecture, ✓ Role skills table ({total_roles} roles), ✓ Backlog Workflow, ✓ Enforcement: code tasks run in their own worktree
 
-{IF NOT with_specialists}⚠️  Note: Universal agents only created. Specialized agents (python-engineer, react-engineer, etc.)
-{IF NOT with_specialists}   are created via /whip-add-agents for better project customization.
+{IF NOT with_specialists}⚠️  Note: No role skills for the stack yet. Until there are some, /task can only assign code work to whippet, with no role skill to load.
+{IF NOT with_specialists}   Role skills (python-engineer, react-engineer, etc.) are written by /whip-add-skills.
 {IF NOT with_specialists}
-{IF NOT with_specialists}🚀 NEXT: Run /whip-add-agents to auto-generate {backend_stack}-engineer{IF frontend_stack}, {frontend_stack}-engineer{ENDIF}
+{IF NOT with_specialists}🚀 NEXT: Run /whip-add-skills to write {backend_stack}-engineer{IF frontend_stack}, {frontend_stack}-engineer{ENDIF}
 {IF NOT with_specialists}
+{IF specialist_agents_installed}💡 Specialist agents in .claude/agents/ still run their tasks. /whip-add-skills --migrate converts them into role skills.
 🚀 Next Steps:
-{IF NOT with_specialists}1. /whip-add-agents (generate specialists for {stack})
-{IF with_specialists}1. Review agents in .claude/agents/ and docs/agents/
+{IF NOT with_specialists}1. /whip-add-skills (role skills for {stack})
+{IF with_specialists}1. Review the role skills in .claude/skills/ and their manifests in docs/agents/
 2. /whip "<goal>" (small work goes straight to /task; risky work gets a plan you approve with one "yes")
 3. /go (execute), then /retro once a planned cycle is done
    Any time: /whip shows where you are and the one command to run next
 
 📚 Quick Reference: docs/acf/backlog/workflow.md, docs/acf/backlog/recovery-runbook.md, docs/acf/style/task-descriptions.md, docs/acf/backlog/task-template.md, .backlog/README.md, docs/agents/
 
-💡 Key Features: Pattern-based generation (YOUR stack) | Deep manifest customization | Gap analysis on re-init | Pure Delegation (3x+ speedup){IF create_devops} | DevOps agent (infrastructure-aware){IF with_specialists} | Auto-specialist generation (--with-specialists)
+💡 Key Features: Pattern-based generation (YOUR stack) | Deep manifest customization | Gap analysis on re-init | Pure Delegation (3x+ speedup){IF create_devops} | DevOps role skill (infrastructure-aware){IF with_specialists} | Role skills for the detected stack (--with-specialists)
 ```
 
 ## Command Options
@@ -1055,20 +1131,23 @@ All flags are optional. A scripted run might use:
 - `--coverage=60|80|95` - Skip coverage threshold question
 - `--strict` - Use aggressive quality gates (5 retry attempts)
 - `--standard` - Use standard quality gates (10 retry attempts)
-- `--with-specialists` - Generate specialist agents for the detected stack (backend/frontend/infrastructure)
-- `--backend=go|python|nodejs|<stack>`, `--frontend=nextjs|react|vue|<stack>` - Override detection for that slot (Steps 1 and 4 pass them to the detector as `FLAGS`). A stack with no shipped gates doc gets no pre-commit config and no gates doc; `/whip-add-agents` writes its doc from a template.
+- `--with-specialists` - Write role skills in `.claude/skills/` for the detected stack (backend/frontend/infrastructure). The name predates 3.7.0; it writes no agent files.
+- `--backend=go|python|nodejs|<stack>`, `--frontend=nextjs|react|vue|<stack>` - Override detection for that slot (Steps 1 and 4 pass them to the detector as `FLAGS`). A stack with no shipped gates doc gets no pre-commit config and no gates doc; `/whip-add-skills` writes its doc from a template.
 
 ## Validation
 
 Before finishing, check that:
 - All 9 `.backlog/` folders exist (files store only; Step 2.5 skips them on the others)
 - `CLAUDE.md` exists (created or enhanced)
-- 6 universal agents were generated in `.claude/agents/`, filled in for this project
-- 6 agent manifests were generated in `docs/agents/`, with the Priority 1/2/3 structure
+- 7 universal agents were generated in `.claude/agents/`, `whippet` among them, filled in for this project
+- `.claude/agents/workflow-architect.md` is gone, or the user chose to keep it
+- 6 universal agent manifests were generated in `docs/agents/`, with the Priority 1/2/3 structure
+- If `create_devops=true`: `.claude/skills/devops/SKILL.md` and `docs/agents/devops.md` exist
 - If `--with-specialists` was used:
-  - 1-3 specialist agents (by detected stack) were generated in `.claude/agents/`
-  - one specialist manifest per specialist agent was generated in `docs/agents/`
-  - the `CLAUDE.md` agent matrix lists the specialists, not "TBD"
+  - 1-3 role skills (by detected stack) were written to `.claude/skills/<role>/SKILL.md`, each with
+    `user-invocable: false`, except a role whose name is an installed agent; no agent file was written
+  - one manifest per role skill was generated in `docs/agents/`
+  - the `CLAUDE.md` Role skills table lists them, not "TBD"
 - Core docs exist in `docs/acf/`
 - Quality gates are configured for the detected stack
 - `.backlog/README.md` was generated
@@ -1099,9 +1178,9 @@ Please specify manually: --backend=go|python|nodejs --frontend=react|nextjs
 
 - `.backlog/` structure created with 9 folders (files store)
 - `CLAUDE.md` created or enhanced
-- Universal agents installed (7-8 agents)
-- Specialist agents installed (if `--with-specialists` was used)
-- Agent manifests generated (universal + specialists)
+- Universal agents installed (7 agents, `whippet` included)
+- Role skills written (devops when chosen; the stack's roles if `--with-specialists` was used)
+- Agent manifests generated (universal + one per role skill)
 - Core documentation installed
 - Quality gates configured
 - `.backlog/README.md` generated

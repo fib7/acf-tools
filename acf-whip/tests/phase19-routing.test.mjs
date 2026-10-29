@@ -19,7 +19,7 @@
 //
 // Run: node acf-whip/tests/phase19-routing.test.mjs
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -113,14 +113,21 @@ const skelSrc = readFileSync(SKEL, 'utf8')
 // ============================ agentType dispatches honour the project's frontmatter =========
 {
   check('whip-go reads declared models from the agent registry at bootstrap',
-    /agentModels: \{ type: 'array'/.test(goSrc) && /grep -l \'\^model:\'/.test(goSrc))
+    /agentModels: \{ type: 'array'/.test(goSrc) && /\.claude\/agents\/\*\.md; do/.test(goSrc))
+  // 3.7.0: a body line that starts with model: is not a declaration. The awk stops at the closing fence.
+  check('...from the FRONTMATTER only (the awk stops at the closing ---)',
+    /NR==1 && \$0!="---" \{exit\} NR>1 && \$0=="---" \{exit\} \/\^model:\//.test(goSrc) && !/grep -l '\^model:'/.test(goSrc))
+  check('...and role skills are listed beside the agents', /skills: \{ type: 'array'/.test(goSrc) && /\.claude\/skills\/\*\/SKILL\.md/.test(goSrc))
   check('...as an OPTIONAL schema field (an older bootstrap must still validate)',
     !/required: \[[^\]]*'agentModels'/.test(goSrc))
   check('...parsed into a name->model map', /agentModels\[name\] = m/.test(goSrc))
   check('specialist dispatches route through typedOpts', /const opts = typedOpts\(baseOpts, 'specialist'\)/.test(goSrc))
   check('reviewer dispatches route through typedOpts', (goSrc.match(/typedOpts\(\{ label: `review:/g) || []).length === 2)
   check('the conflict resolver is counted but never re-modelled', /typedOpts\(ropts, 'resolver'\)/.test(goSrc))
-  check('the architect is tagged too', /tierOf\.set\(aopts, 'architect'\)/.test(goSrc))
+  // 3.7.0 removed the architect, and with it its tier: no tag may survive to mis-tally a run.
+  check('no architect tier remains', !/'architect'/.test(goSrc) && !/architect: 0/.test(goSrc))
+  check('specialist dispatch resolves the role first (installed agent, else the whippet worker)',
+    /const at = roleOf\(d\.t\)\.agentType/.test(goSrc))
   check('child-harness agents are attributed to their own tier, not left off the tally',
     /tierOf\.set\(CHILD_TIER, 'child'\)/.test(goSrc) && /charge\(CHILD_TIER, budget\)/.test(goSrc))
   check('...and a downward true-up refunds the tier as well as the ledger',
@@ -139,13 +146,11 @@ const skelSrc = readFileSync(SKEL, 'utf8')
   check('the skeleton accepts a pinned shell effort', /const SHELL_EFFORT = A\.shellEffort/.test(skelSrc))
   check('...applied only to shell-model stages', /spec\.model === SHELL && SHELL_EFFORT/.test(skelSrc))
   check('the parent passes both down to the child', /shellEffort: EFFORTS\.shell \|\| '', agentModels,/.test(goSrc))
-  // A harness authored against the previous skeleton must be re-scaffolded, not byte-diffed against a
-  // template it predates — that is what the contract stamp is for.
-  check('the skeleton contract stamp was bumped', /acfw-child-contract: v2/.test(skelSrc))
-  const val = readFileSync(join(HERE, '..', 'skills', 'lib', 'bin', 'acfw-child-validate.mjs'), 'utf8')
-  const valSh = readFileSync(join(HERE, '..', 'skills', 'lib', 'bin', 'acfw-child-validate'), 'utf8')
-  check('...and both validators agree on it',
-    /acfw-child-contract: v2/.test(val) && /acfw-child-contract: v2/.test(valSh))
+  // 3.7.0: the skeleton is no longer authored, so there is no validator to agree with; the stamp still
+  // says which contract a generated harness was scaffolded from.
+  check('the skeleton contract stamp was bumped for the default-harness contract', /acfw-child-contract: v3/.test(skelSrc))
+  check('the validator is gone', !existsSync(join(HERE, '..', 'skills', 'lib', 'bin', 'acfw-child-validate'))
+    && !existsSync(join(HERE, '..', 'skills', 'lib', 'bin', 'acfw-child-validate.mjs')))
 }
 
 // ============================ effort ships unset, deliberately ==============================
@@ -164,7 +169,7 @@ const skelSrc = readFileSync(SKEL, 'utf8')
   check('...and the per-tier agent counts', /\n  agentsByTier,/.test(goSrc))
   check('the /task report carries the same block', /models: \{ shell: SHELL_MODEL, judge:/.test(taskSrc) && /\n  agentsByTier,/.test(taskSrc))
   check('the tier counters cover every routed class, including the child harness',
-    /agentsByTier = \{ shell: 0, specialist: 0, review: 0, architect: 0, resolver: 0, child: 0, untiered: 0 \}/.test(goSrc))
+    /agentsByTier = \{ shell: 0, specialist: 0, review: 0, resolver: 0, child: 0, untiered: 0 \}/.test(goSrc))
   check('...with an untiered bucket, so a dispatch through neither helper shows up instead of vanishing',
     /\|\| 'untiered'/.test(goSrc))
 }

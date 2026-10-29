@@ -29,7 +29,7 @@ Two rules shape the design:
   snapshots so the scheduler gets one consistent picture.
 - **One sequential writer, for `transition` only.** The `/go` orchestrator serializes state writes,
   so read-modify-write counter bumps inside `transition` are legal. Nothing else is serialized.
-  `/go` dispatches specialists with `parallel()`, and each one runs `read --materialize` on its own
+  `/go` dispatches task workers with `parallel()`, and each one runs `read --materialize` on its own
   and, through `clean-checkout.sh`, `log-event`. So `read`, `log-event` and `comment` are invoked
   concurrently by design (`CONTRACT.md`, Concurrency). An adapter must be safe under concurrent
   invocation of them and must never block indefinitely on a backend lock: bound the wait and exit
@@ -109,7 +109,7 @@ the state change idempotently, bumps rejection/block counters when told, and app
 row to its audit medium: files and multica write the Transition Log table inside the task document;
 beads and linear post a comment.
 
-**Materialize → review.** Specialists and reviewers need a task *document*. On files that is the
+**Materialize → review.** Task workers and reviewers need a task *document*. On files that is the
 real `.backlog/<state>/<stem>.md`; elsewhere `acfw-store read --materialize .acfwhip/specs` renders
 one: current metadata bullets, the body, and the stored audit trail (every `log-event` row and
 `comment`, verbatim, oldest-first). multica's document already carries its Transition Log and

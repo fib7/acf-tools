@@ -137,8 +137,6 @@ async function agent(prompt, opts) {
     const slug = (prompt.match(/branch refs\/heads\/worktree\/(\w+)/) || [])[1] || ''
     return { worktree: `/r/.worktree/${slug}`, worktreeExists: true, commits: [], stageTrailers: [], dirty: [], stashes: [], stages: [], note: '' }
   }
-  if (/WORKFLOW ARCHITECT/.test(prompt)) return { wrote: true, scriptPath: '/r/.acfwhip/run/child/x/a0-b0/impl/harness.workflow.js', planKeys: ['implement'], preservedStages: [], maxAgents: 5, shallow: true, summary: 'default shape fits', refuse: 'none', needsTask: '' }
-  if (/acfw-child-validate/.test(prompt)) return { ok: true, parser: 'node', errors: [], warnings: [], stageCount: 5, mutatingStages: 3 }
   if (/acfw-store' snapshot/.test(prompt)) return { snapshotJson: JSON.stringify(withRelay(buildSnapshot())), doctorOk: true, doctorSummary: 'SUMMARY|ok=true', doctorFatals: [] }
   if (/SINGLE backlog writer/.test(prompt)) return applyWriter(prompt)
   if (/integrator for one accepted task/.test(prompt)) {

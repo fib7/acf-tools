@@ -126,6 +126,16 @@ acfw_resolve_efforts() { # <repo-root>
   printf '%s' "$e"
 }
 
+# acfw_resolve_gate_cmd <repo-root> — print the project's quality gate command, or nothing.
+# Precedence: $ACFW_GATE_CMD env > ACFW_GATE_CMD= in the effective config. The integrator runs it as the
+# union gate; since 3.7.0 /go also bakes it into each task's harness gate stage, and only a harness whose
+# gate ran this exact command may stand in for the separate review.
+acfw_resolve_gate_cmd() { # <repo-root>
+  local g="${ACFW_GATE_CMD:-}"
+  [ -n "$g" ] || g=$(acfw_config_get "${1:-}" ACFW_GATE_CMD)
+  printf '%s' "$g"
+}
+
 # acfw_resolve_bare_go <repo-root> [store] — print 'all' or 'refuse': what a bare `/go` with no saved
 # focus does. On the files backend the backlog is this checkout's own, so draining it is what the
 # operator meant and the default stays 'all' (byte-identical to every release before 3.4.0). On a

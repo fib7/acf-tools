@@ -84,10 +84,23 @@ function shellOpts(o) {
   agentsByTier.shell++
   return out
 }
+// The agents the project actually installed, once discovery has run (null before). A planner or author
+// dispatched as an agentType the project does not have makes the runtime throw ("agent type ... not
+// found") and kills the whole /task run, so such a stage runs on the default subagent instead, said
+// once. 3.7.0: a project can now pass the setup gate with only the whippet worker installed.
+let TASK_AGENTS = null
+const droppedTypes = new Set()
 function tierOpts(o, tier) {
   const out = Object.assign({}, o)
   if (MODELS[tier]) out.model = MODELS[tier]
   if (agentsByTier[tier] != null) agentsByTier[tier]++
+  if (out.agentType && Array.isArray(TASK_AGENTS) && !TASK_AGENTS.includes(out.agentType)) {
+    if (!droppedTypes.has(out.agentType)) {
+      droppedTypes.add(out.agentType)
+      log(`⚑ no ${out.agentType} agent installed — its stages run on the default subagent. Run /whip-init to install it.`)
+    }
+    delete out.agentType
+  }
   return out
 }
 
@@ -165,9 +178,10 @@ const CATEGORIES = ['feature', 'bug', 'infra', 'test', 'docs', 'refactor', 'data
 // this segment, so there is no reason to bound it.
 const ID_RE = new RegExp(`^(${CATEGORIES.join('|')})-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*$`)
 const PRIORITIES = ['blocker', 'critical', 'high', 'medium', 'low']
-// The valid set of agents is the project's REAL registry (.claude/agents/*.md), discovered at runtime
-// below — NOT a hardcoded list. A static list drifts from what whip-init/whip-add-agents actually
-// generate and from the doctor's unknown-agent gate, which would block /go after files are written.
+// The valid set of roles is the project's REAL registry (.claude/agents/*.md and the role skills in
+// .claude/skills/*/SKILL.md), discovered at runtime below — NOT a hardcoded list. A static list drifts
+// from what whip-init/whip-add-skills actually generate and from the doctor's unknown-agent gate, which
+// would block /go after files are written.
 
 // ---- schemas ----
 const TASK_STUB = {
@@ -179,7 +193,7 @@ const TASK_STUB = {
     title: { type: 'string', description: 'Clear human task title' },
     category: { type: 'string', enum: CATEGORIES },
     priority: { type: 'string', enum: PRIORITIES },
-    assignedAgent: { type: 'string', description: 'one of the project\'s installed .claude/agents (the prompt lists the valid names)' },
+    assignedAgent: { type: 'string', description: 'one of the project\'s ROLES: an installed .claude/agents name or a .claude/skills role skill (the prompt lists the valid names)' },
     isCodeMutating: { type: 'boolean', description: 'true if the task changes code; false only for research-only or docs-only-outside-the-codebase tasks' },
     worktreeSlug: { type: 'string', description: 'kebab-case slug shared by tasks touching the same surface area; literal "none" ONLY when isCodeMutating is false. NEVER equal to the task id (one-slug-per-task defeats batching).' },
     prGroup: { type: 'string', description: 'kebab-case slug; defaults to the same value as worktreeSlug' },
@@ -264,7 +278,7 @@ function validatePlan(plan, registeredAgents, cyc, existingIds) {
   for (const t of tasks) {
     if (!ID_RE.test(t.id || '')) defects.push(`task "${t.id}": id must match <category>-<NNN>-<kebab-name> with category in ${CATEGORIES.join('|')}`)
     if (!PRIORITIES.includes(t.priority)) defects.push(`task "${t.id}": priority "${t.priority}" must be one of ${PRIORITIES.join('|')}`)
-    if (registeredAgents.length && !registeredAgents.includes(t.assignedAgent)) defects.push(`task "${t.id}": assignedAgent "${t.assignedAgent}" is not an installed agent (no .claude/agents/${t.assignedAgent}.md)`)
+    if (registeredAgents.length && !registeredAgents.includes(t.assignedAgent)) defects.push(`task "${t.id}": assignedAgent "${t.assignedAgent}" is not a role (no .claude/agents/${t.assignedAgent}.md and no .claude/skills/${t.assignedAgent}/SKILL.md)`)
     if (t.isCodeMutating) {
       if (t.worktreeSlug === 'none' || !SLUG_RE.test(t.worktreeSlug || '')) defects.push(`task "${t.id}": code-mutating task needs a kebab-case worktreeSlug (not "none", not empty)`)
       if (t.worktreeSlug && t.worktreeSlug === t.id) defects.push(`task "${t.id}": worktreeSlug must NOT equal the task id — siblings touching the same surface share one slug`)
@@ -758,16 +772,18 @@ const scope = planRef ? `Implement the approved plan ${planRef.rel}` : scopeArg
 // ============================ RECON ============================
 phase('Recon')
 
-// Discover the REAL agent registry so the layer-2 gate agrees with the doctor's unknown-agent check.
-const REGISTRY = { type: 'object', additionalProperties: false, required: ['agents'], properties: { agents: { type: 'array', items: { type: 'string' } } } }
+// Discover the REAL role registry so the layer-2 gate agrees with the doctor's unknown-agent check. A
+// role is an installed agent or, since 3.7.0, a project role skill, which /go runs on the whippet worker.
+const REGISTRY = { type: 'object', additionalProperties: false, required: ['agents', 'skills'], properties: { agents: { type: 'array', items: { type: 'string' } }, skills: { type: 'array', items: { type: 'string' } } } }
 // Plan mode (3.5.0): the SAME shell agent also runs `acfw-cycle check` (G1 re-checked at zero extra agents)
 // and relays its one machine line verbatim; JS parses it. The line is captured inside one shell command
 // so a missing acfw-cycle, a crash or an empty stdout still yields a CHECK| line (verdict "none") rather
 // than a model's paraphrase of an error. The free-text prompt below it is byte-identical to 3.4.2.
 const REGISTRY_PLAN = {
-  type: 'object', additionalProperties: false, required: ['agents', 'check'],
+  type: 'object', additionalProperties: false, required: ['agents', 'skills', 'check'],
   properties: {
     agents: { type: 'array', items: { type: 'string' } },
+    skills: { type: 'array', items: { type: 'string' } },
     check: { type: 'string', description: 'the one line starting CHECK| that the second command printed, byte for byte' },
   },
 }
@@ -780,16 +796,22 @@ const CHECK_CMD = planRef
   ? `cd ${sq(trunkRoot)} && OUT=$(bash ${sq(CYCLE)} check ${sq(planRef.rel)} 2>&1); RC=$?; L=$(printf '%s\\n' "$OUT" | grep '^CHECK|' | head -1); F=$(printf '%s\\n' "$OUT" | head -1 | tr '|' '/'); [ -n "$L" ] || L="CHECK|none|rc=$RC|out=$F"; case "$L" in 'CHECK|go|'*) K=$(printf '%s\\n' "$L" | sed -n 's/.*|lock=\\([^|]*\\).*/\\1/p'); H=$(sed -n 's/^ts=\\([0-9][0-9]*\\)$/\\1/p' "$K" 2>/dev/null | head -1); L="$L|held=$H"; rm -f ${sq(RECORDED_FLAG)} ;; esac; printf '%s\\n' "$L"`
   : ''
 const DISCOVER_PROMPT = planRef
-  ? `List this project's installed specialist agents, then re-check the plan this run decomposes. ${ENV}
+  ? `List this project's installed agents and role skills, then re-check the plan this run decomposes. ${ENV}
 1. Run exactly:
   ls -1 ${sq(trunkRoot)}/.claude/agents/*.md 2>/dev/null | sed -E 's#.*/##; s#\\.md$##'
    Return the basenames (no .md extension, no directory path) as agents[]. If the directory is missing or empty, return an empty array.
+   Then run exactly:
+  ls -1d ${sq(trunkRoot)}/.claude/skills/*/SKILL.md 2>/dev/null | sed -E 's#/SKILL\\.md$##; s#.*/##'
+   Return those names as skills[]. If nothing prints, return an empty array.
 2. Run exactly this ONE command. It re-checks the plan's approval against HEAD and, when it answers go, takes this run's decomposition lock. A refusal is an answer, not an error: never retry it, never try to fix anything it names, and run nothing else for this step.
   ${CHECK_CMD}
    It prints exactly one line, starting CHECK|. Return that line as check, byte for byte: no trimming, no rewording, no summary.`
-  : `List this project's installed specialist agents. Run exactly:
+  : `List this project's installed agents and role skills. Run exactly:
   ls -1 ${sq(trunkRoot)}/.claude/agents/*.md 2>/dev/null | sed -E 's#.*/##; s#\\.md$##'
-Return the basenames (no .md extension, no directory path) as agents[]. If the directory is missing or empty, return an empty array.`
+Return the basenames (no .md extension, no directory path) as agents[]. If the directory is missing or empty, return an empty array.
+Then run exactly:
+  ls -1d ${sq(trunkRoot)}/.claude/skills/*/SKILL.md 2>/dev/null | sed -E 's#/SKILL\\.md$##; s#.*/##'
+Return those names as skills[]. If nothing prints, return an empty array.`
 // Task-stage spec tools (3.5.0): the SAME shell call also lists the tools that review tasks, at zero
 // extra agents. Asked only under the skill's hint, so a project without task tools keeps its 3.4.x
 // prompt and schema byte for byte. The capture ends with its own TOOLS|<count>, so a relay that drops
@@ -820,7 +842,16 @@ const reg = await agent(
   SPEC_HINT ? `${DISCOVER_PROMPT}${SPEC_DISCOVER}` : DISCOVER_PROMPT,
   shellOpts({ label: 'discover-agents', phase: 'Recon', schema: SPEC_HINT ? withSpecTools(REG_SCHEMA) : REG_SCHEMA }),
 )
-const registeredAgents = (reg && Array.isArray(reg.agents)) ? reg.agents : []
+const installedAgents = (reg && Array.isArray(reg.agents)) ? reg.agents.filter((a) => typeof a === 'string' && a) : []
+const roleSkills = (reg && Array.isArray(reg.skills)) ? reg.skills.filter((a) => typeof a === 'string' && a) : []
+// acf-whip's own agents that never implement a task: they plan, review or reflect. A code task assigned
+// to one blocks or produces nothing and burns its rejection lives, and on a fresh 3.7.0 project (whippet
+// plus the process agents, no specialists) they used to be most of the list a planner chose from.
+const NON_WORKER_AGENTS = ['task-engineer', 'quality-reviewer', 'retro']
+const roleAgents = installedAgents.filter((a) => !NON_WORKER_AGENTS.includes(a))
+// Every name a task may carry as its role (3.7.0): an agent that implements, or a role skill.
+const registeredAgents = [...new Set([...roleAgents, ...roleSkills])]
+TASK_AGENTS = installedAgents
 // What the listing said. SPEC_ON = a Review phase will run. The capture's count decides; a relay that
 // lost its TOOLS| line falls back to the skill's hint, because a review that finds nothing to do costs
 // one shell agent while a review skipped releases tasks a block tool never saw.
@@ -888,21 +919,21 @@ const DECOMP_SCHEMA = planSchemaFor(cyc)
 const LESSONS_CMD = `cd ${sq(trunkRoot)} && bash ${sq(CYCLE)} lessons`
 
 // Empty registry: abort before writing any files. validatePlan can only check assignedAgent against
-// installed agents; with none installed it would pass ANY name, and /go's doctor then FATALs every
-// task (unknown-agent) at the bootstrap gate — a backlog that /task accepted but /go can never
-// dispatch. Fail loudly here with the fix (run /whip-init) instead of producing a stuck backlog.
+// the roles it found; with none it would pass ANY name, and /go's doctor then FATALs every task
+// (unknown-agent) at the bootstrap gate — a backlog that /task accepted but /go can never dispatch.
+// Fail loudly here with the fix (run /whip-init) instead of producing a stuck backlog.
 if (!registeredAgents.length) {
   await releaseCycleLock('Recon')
   return {
     phase: 'decompose',
     aborted: true,
-    reason: 'no specialist agents installed (.claude/agents/ is empty), so /go cannot dispatch to agents that do not exist',
-    nextStep: 'Run /whip-init (and /whip-add-agents) to scaffold specialist agents, then re-run /task.',
+    reason: 'no roles installed (no implementing agent in .claude/agents/ and no role skill in .claude/skills/), so /go has nothing to run a task on',
+    nextStep: 'Run /whip-init (it installs the whippet worker; --with-specialists also writes role skills), then re-run /task.',
   }
 }
-const agentLine = registeredAgents.length
-  ? `assignedAgent MUST be one of this project's installed agents: ${registeredAgents.join(', ')}.`
-  : `assignedAgent should name an installed specialist agent (run /whip-init to generate them); no registry was found at .claude/agents/, so choose a sensible specialist name.`
+const agentLine = roleSkills.length
+  ? `assignedAgent MUST be one of this project's roles: ${registeredAgents.join(', ')}. A role is an installed agent or a role skill (${roleSkills.join(', ')}); a task whose role is a skill runs on the whippet worker, which loads that skill. Pick the role whose skill or agent matches the work${registeredAgents.includes('whippet') ? '; use whippet only when no role fits' : ''}.`
+  : `assignedAgent MUST be one of this project's installed agents: ${registeredAgents.join(', ')}.${registeredAgents.includes('whippet') ? ' Use whippet only when no other agent fits the work.' : ''}`
 
 // ---- 3.2.0 recon: three read-only agents, in parallel, feeding the planners ----
 // The planner is the real bottleneck in /task: ONE agent, ONE shot, deciding the worktree slug
@@ -930,7 +961,7 @@ const RECON_SURFACE = {
 const RECON_CONVENTIONS = {
   type: 'object', additionalProperties: false, required: ['agents', 'gateCommands', 'styleNotes', 'note'],
   properties: {
-    agents: { type: 'array', items: { type: 'string' }, description: 'one line per installed agent: "<name>: <what it is actually for>"' },
+    agents: { type: 'array', items: { type: 'string' }, description: 'one line per role (installed agent or role skill): "<name>: <what it is actually for>"' },
     gateCommands: { type: 'string', description: 'the literal quality-gate commands this repo uses' },
     styleNotes: { type: 'string', description: 'house rules a task description must obey' },
     note: { type: 'string' },
@@ -968,9 +999,9 @@ Return the ReconSurface.`, tierOpts({ label: 'recon:surface', phase: 'Recon', sc
 
   () => agent(`${ENV}
 Read-only reconnaissance of this project's CONVENTIONS. Change nothing.
-1. Read the BODY of each installed agent definition and summarize what it is actually for, one line each:
-     ${registeredAgents.map((a) => `${trunkRoot}/.claude/agents/${a}.md`).slice(0, 12).join('\n     ')}
-   (A bare list of names cannot tell a planner which specialist a task belongs to.)
+1. Read the BODY of each role definition (an installed agent or a role skill) and summarize what it is actually for, one line each:
+     ${[...roleAgents.map((a) => `${trunkRoot}/.claude/agents/${a}.md`), ...roleSkills.filter((k) => !roleAgents.includes(k)).map((k) => `${trunkRoot}/.claude/skills/${k}/SKILL.md`)].slice(0, 12).join('\n     ')}
+   (A bare list of names cannot tell a planner which role a task belongs to.)
 2. The literal quality-gate commands: docs/development/quality-gates-*.md, Makefile, package.json
    scripts, pyproject.toml, .pre-commit-config.yaml, go.mod — whichever exist.
 3. House style for task descriptions: docs/acf/style/task-descriptions.md and
@@ -988,7 +1019,7 @@ LIVE WORKTREE BRANCHES: ${((rBacklog && rBacklog.liveBranches) || []).join(', ')
 REAL CODE SURFACE FOR THIS SCOPE:
 ${((rSurface && rSurface.modules) || []).map((m) => `  - ${m}`).join('\n') || '  (recon found nothing — be conservative with touchesGlobs)'}
   tests: ${(rSurface && rSurface.testLayout) || '(unknown)'}
-INSTALLED SPECIALISTS AND WHAT THEY ARE FOR:
+ROLES AND WHAT THEY ARE FOR:
 ${((rConv && rConv.agents) || []).map((a) => `  - ${a}`).join('\n') || '  (no descriptions available)'}
 QUALITY GATES: ${(rConv && rConv.gateCommands) || '(unknown)'}
 HOUSE STYLE: ${(rConv && rConv.styleNotes) || '(none found)'}
@@ -1155,7 +1186,7 @@ Report ONLY defects you can name concretely. Look for:
   * two tasks with DIFFERENT slugs whose touchesGlobs overlap (they will conflict at integration)
   * a dependency edge with no real producer/consumer relationship (pure serialization)
   * an acceptance criterion that cannot be verified from inside a single worktree
-  * a task assigned to a specialist whose stated purpose does not match the work
+  * a task assigned to a role whose stated purpose does not match the work
   * HOW-level prescription in a description (banned: algorithms, code, library mandates)
   * a task that walks into a recorded lesson without that rule in its constraints
 ${cyc && cyc.coverage === 'on' ? `  * an acceptance criterion (AC lines) of ${cyc.uncovered.join(', ')} in the frozen plan that no task's WHAT delivers
@@ -1235,7 +1266,7 @@ CRITICAL: get the real timestamp from \`date -u +"%Y-%m-%d %H:%M:%S"\` — NEVER
 // (`docs/cycles/<ID>/plan.md (D2, D4)`) instead of the hardcoded "none". The writer stamps the same value
 // over whatever the author typed (the Dependencies silent-loss defence), so this is guidance, not the
 // guarantee. The author also gets the frozen copy to lift AC lines from, and a verbatim Out of Scope
-// boundary: a specialist that "helpfully" edits plan.md would re-arm the approval for the whole cycle.
+// boundary: a worker that "helpfully" edits plan.md would re-arm the approval for the whole cycle.
 const DOC_NONE = '- **Documentation**: none'
 function templateContractFor(t) {
   return cyc ? TEMPLATE_CONTRACT.replace(DOC_NONE, `- **Documentation**: ${docValueFor(t, cyc, planRef.rel)}`) : TEMPLATE_CONTRACT

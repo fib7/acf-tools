@@ -11,7 +11,6 @@ allowed-tools:
   - Grep
   - Skill
   - Agent
-  - Task
   - Workflow
 ---
 

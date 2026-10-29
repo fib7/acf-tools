@@ -36,7 +36,7 @@ function load(mode) {
   // eslint-disable-next-line no-new-func
   // Every pure function must be named here. Omitting one does NOT fail the test — it silently stops
   // testing that function, which is the same false-green class this suite exists to prevent.
-  const factory = new Function('mode', `${block}\nreturn { indexTasks, isTerminal, depsSatisfied, topoIntegrationOrder, planUnblockAndTimeout, resultToState, reconcileIntegrationTallies, byPriorityThenStem, MAX_REJECT_RETRY, MAX_BLOCK_RETRY, DEFAULT_TIMEOUT_H, reviewVerdict, attemptKeyOf, coerceAcfwResult, coerceResolveResult, reconcileChildProgress, escalationTier, chunkList, improved, stemBytes, relayCheck, doctorRelayCheck, classifyFatals, applyQuarantine, expandScope, requeueable, progressStep, tokenHold, tokenHoldRemedy, TOKEN_PARK_LIMIT };`)
+  const factory = new Function('mode', `${block}\nreturn { indexTasks, isTerminal, depsSatisfied, topoIntegrationOrder, planUnblockAndTimeout, resultToState, reconcileIntegrationTallies, byPriorityThenStem, MAX_REJECT_RETRY, MAX_BLOCK_RETRY, DEFAULT_TIMEOUT_H, reviewVerdict, attemptKeyOf, coerceAcfwResult, coerceResolveResult, reconcileChildProgress, escalationTier, chunkList, resolveRole, harnessAcceptHolds, stemBytes, relayCheck, doctorRelayCheck, classifyFatals, applyQuarantine, expandScope, requeueable, progressStep, tokenHold, tokenHoldRemedy, TOKEN_PARK_LIMIT };`)
   return factory(mode)
 }
 const Sdef = load('default')
@@ -374,8 +374,10 @@ check('escalationTier: cap<=0 does NOT silently disable the feature (a NaN compa
 check('chunkList: splits to the cap', Sdef.chunkList([1, 2, 3, 4, 5], 2).length === 3)
 check('chunkList: an empty list yields no chunks', Sdef.chunkList([], 512).length === 0)
 
-check('improved: an unchanged error is NOT progress (stop paying for rounds)', Sdef.improved('x', 'x') === false)
-check('improved: a changed error is progress', Sdef.improved('x', 'y') === true)
+// 3.7.0 helpers are exercised in depth by phase24-roles / phase24-review-skip; here they only have to
+// exist inside the pure block, so the extraction itself proves they close over nothing.
+check('resolveRole is a pure-block function', typeof Sdef.resolveRole === 'function')
+check('harnessAcceptHolds is a pure-block function', typeof Sdef.harnessAcceptHolds === 'function')
 
 // reconcileChildProgress — every disagreement must resolve toward RE-RUN, never toward skip.
 const RCP = Sdef.reconcileChildProgress

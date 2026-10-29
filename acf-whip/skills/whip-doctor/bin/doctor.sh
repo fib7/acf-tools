@@ -204,9 +204,11 @@ emit_accepted_stub_tsv() {
       c=index($0,":"); if (c==0) next
       f=substr($0,1,c-1); rest=substr($0,c+1)
       if (!(f in files)) next
-      if (match(rest,/\*\*ID\*\*:[ \t]*/))            { v=substr(rest,RSTART+RLENGTH); gsub(/[ \t]+$/,"",v); id[f]=v }
-      else if (match(rest,/\*\*Worktree\*\*:[ \t]*/)) { v=substr(rest,RSTART+RLENGTH); gsub(/[ \t]/,"",v);   slug[f]=v }
-      else if (match(rest,/\*\*Integrated-At\*\*:[ \t]*/)) { v=substr(rest,RSTART+RLENGTH); gsub(/[ \t]/,"",v); integ[f]=v }
+      # FIRST match per file wins, as in field() and the scanner (3.7.0): the evidence section a worker
+      # writes repeats these labels, and letting the last line win read prose as metadata.
+      if (match(rest,/\*\*ID\*\*:[ \t]*/))            { if (!(f in id))    { v=substr(rest,RSTART+RLENGTH); gsub(/[ \t]+$/,"",v); id[f]=v } }
+      else if (match(rest,/\*\*Worktree\*\*:[ \t]*/)) { if (!(f in slug))  { v=substr(rest,RSTART+RLENGTH); gsub(/[ \t]/,"",v);   slug[f]=v } }
+      else if (match(rest,/\*\*Integrated-At\*\*:[ \t]*/)) { if (!(f in integ)) { v=substr(rest,RSTART+RLENGTH); gsub(/[ \t]/,"",v); integ[f]=v } }
     }
     END {
       for (f in files) {
@@ -300,7 +302,7 @@ if ! git -C "$REPO_ROOT" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
 fi
 
 # ---- WARN: tracked files dirty at the shared trunk root, outside .backlog/ ----
-# A specialist is supposed to write only inside its own worktree. A relative path resolved against the
+# A worker is supposed to write only inside its own worktree. A relative path resolved against the
 # SHARED root instead leaves work here, where the integrator's post-land `reset --hard` will discard it.
 # Untracked files are excluded: operator scratch lives at the root legitimately.
 # docs/cycles/ is excluded too (3.5.0): a cycle's plan.md is edited AT the root by design (a draft is
@@ -310,7 +312,7 @@ fi
 # A leading `"` is dropped first: porcelain quotes unusual paths, which would dodge both prefixes.
 # KEEP IN SYNC with acfw-doctor-generic.sh (the two batteries share the finding code and its meaning).
 ndirty=$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null | awk 'substr($0,1,2)!="??" { p=substr($0,4); sub(/^"/,"",p); if (substr(p,1,9)!=".backlog/" && substr(p,1,12)!="docs/cycles/") n++ } END{print n+0}')
-[ "${ndirty:-0}" -gt 0 ] && emit WARN dirty-trunk-root "(repo)" "$ndirty tracked file(s) modified/staged at the trunk root outside .backlog/ and docs/cycles/ — a specialist may have escaped its worktree; commit or stash them before the next integration resyncs the paths it lands"
+[ "${ndirty:-0}" -gt 0 ] && emit WARN dirty-trunk-root "(repo)" "$ndirty tracked file(s) modified/staged at the trunk root outside .backlog/ and docs/cycles/ — a worker may have escaped its worktree; commit or stash them before the next integration resyncs the paths it lands"
 
 # ---- WARN: local trunk ahead of origin ----
 # The LP-CAS integrator lands on the LOCAL trunk by compare-and-swap and NEVER pushes — by design (a
@@ -321,6 +323,17 @@ HEAD_BR=$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD 2>/dev/null || true)
 if [ -n "$HEAD_BR" ] && git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/remotes/origin/$HEAD_BR" >/dev/null 2>&1; then
   nahead=$(git -C "$REPO_ROOT" rev-list --count "refs/remotes/origin/$HEAD_BR..HEAD" 2>/dev/null || echo 0)
   [ "${nahead:-0}" -gt 0 ] && emit WARN trunk-unpushed "(repo)" "local $HEAD_BR is $nahead commit(s) ahead of origin/$HEAD_BR — acf-whip lands integrations locally and never pushes; push when ready"
+fi
+
+# ---- WARN: agent roster (3.7.0) ----
+# whippet runs every task whose role is a skill rather than an installed agent. Without it those tasks
+# still run, on the runtime's default subagent, so this advises and gates nothing. Said only for a
+# project that has an agents directory at all, so a repo that never ran /whip-init stays quiet.
+# workflow-architect authored per-task harnesses until 3.7.0; nothing dispatches it any more.
+# KEEP IN SYNC with acfw-doctor-generic.sh (the two batteries share these finding codes).
+if [ -d "$REPO_ROOT/.claude/agents" ]; then
+  [ -f "$REPO_ROOT/.claude/agents/whippet.md" ] || emit WARN worker-not-installed "(repo)" "no .claude/agents/whippet.md — a task whose role is a skill runs on the default subagent; run /whip-init to install the whippet worker"
+  [ -f "$REPO_ROOT/.claude/agents/workflow-architect.md" ] && emit WARN unused-agent "(repo)" ".claude/agents/workflow-architect.md is no longer used (acf-whip 3.7.0 runs the shipped harness without an architect) — delete it: git rm .claude/agents/workflow-architect.md"
 fi
 
 # ---- Per-file pass: emit independent findings, apply per-file repairs, build TSV ----
@@ -369,7 +382,9 @@ for st in $LOOP_FOLDERS; do
     bc=$(field "$f" "Block-Count" | tr -d '[:space:]')
     globs=$(field "$f" "Touches Globs")
     hasTok=0; grep -qE '\| clean-checkout \| ok \|' "$f" && hasTok=1
-    agentOk=1; { [ -n "$agent" ] && [ "$agent" != "none" ] && [ ! -f "$REPO_ROOT/.claude/agents/$agent.md" ]; } && agentOk=0
+    # A role is valid when it names an installed agent OR a project role skill (3.7.0): /go runs a skill
+    # role on the whippet worker, which loads that skill.
+    agentOk=1; { [ -n "$agent" ] && [ "$agent" != "none" ] && [ ! -f "$REPO_ROOT/.claude/agents/$agent.md" ] && [ ! -f "$REPO_ROOT/.claude/skills/$agent/SKILL.md" ]; } && agentOk=0
 
     # Severity tier: is this task IN THE DISPATCH PATH? A structural defect only gates a run if the
     # scheduler could act on the task. `accepted` is terminal; `draft` is the human gate (excluded
@@ -434,7 +449,7 @@ for st in $LOOP_FOLDERS; do
         emit "$sev_struct" missing-worktree-slug "$stem" "no Worktree slug and no id to derive one from"
       fi
     fi
-    [ "$agentOk" = "0" ] && emit "$sev_struct" unknown-agent "$stem" "Assigned Agent '$agent' has no .claude/agents/$agent.md — create it or run /whip-add-agents, or reassign the task"
+    [ "$agentOk" = "0" ] && emit "$sev_struct" unknown-agent "$stem" "Assigned Agent '$agent' names no installed agent (.claude/agents/$agent.md) and no role skill (.claude/skills/$agent/SKILL.md) — run /whip-add-skills to create the skill, or reassign the task"
 
     # Legacy JSON-style Dependencies ("[a, b]"): every dep parser here and in the scanner splits on
     # commas and does NOT strip brackets, so "[a" and "b]" resolve to nothing -> a FALSE dangling-dep

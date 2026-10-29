@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# acfw-child-scaffold — stamp the acf-whip child-workflow skeleton for one (task, kind).
+# acfw-child-scaffold — stamp the acf-whip child-workflow harness for one kind.
 #
-# The architect runs this FIRST, then fills the four marked regions. acfw-child-validate byte-diffs the
-# LOCKED segments of the architect's file against `--stdout` output from this same script, so this is
-# the single source of truth for what "unmodified skeleton" means. Keep them in lockstep: any change
-# here changes what every previously-authored harness validates against, which is why the contract
-# stamp (acfw-child-contract: vN) exists — a stale generated file reports skeleton-version-skew and is
-# re-authored from scratch rather than amended.
+# /go's bootstrap runs this once per kind per run (impl, direct, review, resolve) and every unit of that
+# kind runs the resulting file with its own args. The output is the shipped template with the kind's
+# prologue, default body and epilogue spliced in, the gate command substituted, and the workflow meta
+# filled from --meta-name: a runnable workflow script, nothing left to author. (Before 3.7.0 a
+# workflow-architect agent edited marked regions of this output and acfw-child-validate checked the
+# rest; both are gone.)
 #
 # Usage:
 #   acfw-child-scaffold <scriptPath> --kind impl|direct|review|resolve --stem S --meta-name N
 #                       [--gate 'CMD'] [--trunk-root DIR]
 #   acfw-child-scaffold --stdout --kind K --stem S --meta-name N [--gate 'CMD']
+#
+# --meta-name becomes meta.name (the workflow runtime requires a name and a description); --stem is
+# accepted for compatibility and not used.
 #
 # Exit codes: 0 ok · 1 usage · 3 template unreadable / cannot write
 
@@ -95,7 +98,9 @@ grep -q 'function finish' "$WORK/spliced"   || { echo "FATAL: locked return cons
 # Single quotes in a gate command would terminate the JS string literal it lands in, so escape them
 # the JS way. Backslashes first, or the escape we add would itself be re-escaped.
 GATE_JS=$(printf '%s' "$GATE" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g")
-KIND="$KIND" GATE_JS="$GATE_JS" awk '
+META_NAME="${METANAME:-whip-$KIND}"
+META_JS=$(printf '%s' "$META_NAME" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g")
+KIND="$KIND" GATE_JS="$GATE_JS" META_JS="$META_JS" awk -v q="'" '
   function subst1(line, tok, val,   i) {
     i = index(line, tok)
     if (i == 0) return line
@@ -105,6 +110,13 @@ KIND="$KIND" GATE_JS="$GATE_JS" awk '
     $0 = subst1($0, "ACFW_GATE_PLACEHOLDER", ENVIRON["GATE_JS"])
     $0 = subst1($0, "ACFW_KIND", ENVIRON["KIND"])
     print
+    # The meta object must be a pure literal with a name and a description, or the runtime refuses
+    # the script. Filled right after its opening marker.
+    t = $0; sub(/^[ \t]+/, "", t)
+    if (t == "// <acfw-meta>") {
+      printf "  name: %s%s%s,\n", q, ENVIRON["META_JS"], q
+      printf "  description: %sacf-whip %s harness (shipped default body)%s,\n", q, ENVIRON["KIND"], q
+    }
   }
 ' "$WORK/spliced" > "$WORK/final"
 
