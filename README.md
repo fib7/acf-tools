@@ -285,7 +285,7 @@ convenes a panel of personas in parallel, through any OpenAI-compatible endpoint
 |---|---|---|---|---|---|
 | **acf-whip** | Plans, tasks, orchestrated build, coverage, retro | All | On demand | Always: it is the core | git, jq, python3 |
 | **acf-librarian** | Naming and folder conventions, injected every session; audit command | Plan, Retro | Always on | You want consistent docs and commits | python3 |
-| **acf-mission-control** | Two-line status bar: context window left, cost including subagents, rate limits | All | Always on | You watch cost and context | python3 |
+| **acf-mission-control** | Status line: context trend toward compaction, cost including subagents, cache countdown, rate limits with a projection | All | Always on | You watch cost, context and limits | python3 |
 | **acf-advisor** | Second opinion from another model; persona panels | Plan | On demand | You have an OpenAI-compatible endpoint | uv |
 | **acf-challenger-mode** | Makes Claude attack gaps and contradictions in specs | Plan | Always on | You write specs and want them attacked | python3 |
 | **acf-arazor-mode** | Makes Claude state readiness as yes or no, with evidence | Build, Ship | Always on | You report status or deploy | python3 |
@@ -326,12 +326,12 @@ and `/task`; you never call them directly.
 | `docs/acf/lessons/`, `docs/retrospectives/`; `docs/research/` | `/retro`; `/research` | Yes | `git rm` a lesson to retire it; delete the rest |
 | `.claude/agents/`, `.claude/skills/` (role skills), `docs/agents/`, `docs/development/`, `CLAUDE.md` section, `.pre-commit-config.yaml`, `.worktreeinclude`, `.gitignore` lines | `/whip-init`, `/whip-add-skills` | Yes | Delete the files; edit the lines out |
 | `docs/acf/` (except `lessons/`) | acf-librarian's and acf-whip's session-start hooks, and `/whip-init`; an unedited hook-managed copy is refreshed on session start, so commit the refresh | Yes | Delete; the hook-managed ones come back while the plugins are installed |
-| `.claude/scripts/status-line.py` (and a `.bak` after an upgrade), the `statusLine` block in `.claude/settings.json` | acf-mission-control, on session start | Your choice: the plugin never commits them | Delete the script and remove the `statusLine` block; both survive uninstalling the plugin |
+| `.claude/scripts/status-line.py`, the `statusLine` and `subagentStatusLine` blocks in `.claude/settings.local.json`, two lines in `.git/info/exclude` | acf-mission-control, on session start, unless you already have your own status line | No: personal settings, kept out of git | Delete the script and remove both blocks; they survive uninstalling the plugin |
 
 | Leaves your machine | When |
 |---|---|
 | Your prompt and the context it assembles, to your endpoint (api.openai.com when no base URL is set) | acf-advisor, when you call it |
-| A daily GET of LiteLLM's public price table from raw.githubusercontent.com (`price_map: False` turns it off) | acf-mission-control |
+| A daily GET of LiteLLM's public price table from raw.githubusercontent.com (the `price_map` option turns it off) | acf-mission-control |
 | Task reads and writes to your board | acf-whip on the multica or Linear store (beads keeps its database in `.beads/` in your repo) |
 | Your research topic, to the MCP servers you have set up (Perplexity, Context7, Figma) | `/research` |
 | Downloads of hook code from github.com | pre-commit, the first time it runs the config `/whip-init` installed |

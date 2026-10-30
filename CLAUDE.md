@@ -32,12 +32,12 @@ keep the marketplace in sync. Outside contributors start at `CONTRIBUTING.md`.
 | **acf-challenger-mode** | Cognitive | Logic validation enforcer | 6 |
 | **acf-arazor-mode** | Cognitive | Production verification enforcer | 7 |
 | **acf-nitro** | Cognitive | Parallel execution enforcer | 7 |
-| **acf-mission-control** | Functional | Two-line status line HUD (1M-aware fuel gauge, self-priced cost, rate limits, cache warmth); themeable glyphs (sleek/emoji/nerd/text); self-upgrading | 7 |
+| **acf-mission-control** | Functional | Status line HUD: context trend measured to the auto-compact point, self-priced cost, prompt-cache countdown, rate limits with a pace projection, PR, acf-whip run status, subagent rows; fits the terminal; options in /config; installs into personal settings only; self-upgrading | 9 |
 | **acf-librarian** | Functional | Convention enforcement; self-refreshing templates; report-only on cycle records | 14 |
 | **acf-whip** | Functional | The ACF cycle via `/whip`: plan records in docs/cycles/ with content-bound approval, /task --plan, per-deliverable coverage, /retro lessons, pluggable spec tools, and `/whip --auto`, which runs the loop until a judge agent finds the goal met. Underneath, the backlog engine: workflow-native and concurrency-safe, a shipped child harness per task run by the generic `whippet` worker with on-demand role skills, LP-CAS integration, pluggable task stores (files/beads/multica/linear), focus-driven bare /go, store-side snapshot narrowing with a verified relay, per-task integrity quarantine, tiered model routing, an offline contract suite for every backend | 195 |
 | **acf-advisor** | Functional | Consult another LLM (thinking-on) via OpenAI-compatible endpoint | 17 |
 
-**Total**: 253 plugin files + 19 project/docs files = 272 tracked files.
+**Total**: 255 plugin files + 19 project/docs files = 274 tracked files.
 
 **acf-mission-control** has priced sessions itself since **1.3.0**. Claude Code only knows rates for
 the models it ships, so a model behind a gateway (`nebius/zai-org/GLM-5.2`, `zai-org/GLM-5.2`)
@@ -62,6 +62,38 @@ often most of the spend: one measured session read `≈$6.03` and actually cost 
 - resolves context-window variants like `claude-opus-5[1m]`;
 - splits JSONL on newlines only. `splitlines()` also breaks on U+2028/U+2029/U+0085, which silently
   dropped those records' tokens.
+
+**1.4.0 makes the gauges honest and stops overriding the user.**
+
+- **Context.** The gauge is a per-prompt trend measured against the point where Claude Code
+  compacts. That point is about 967k on native-1M models, or wherever `/autocompact`,
+  `autoCompactWindow`, the env var or the `compact_at` option puts it. `used_percentage` always
+  measures the full window, so a 1M model set to compact at 300k used to read `29%` in green one
+  prompt before compaction.
+- **Prompt cache.** The cache indicator reads Claude Code's `prompt_cache`: a countdown and what a
+  rebuild costs. The old mtime heuristic assumed five minutes, while a subscription's main
+  conversation is cached for an hour, so every subscriber saw `cold` while warm.
+- **Install footprint.** The installer writes only `.claude/settings.local.json` plus
+  `.git/info/exclude` lines. It never installs over a status line in user or managed settings
+  unless `replace_user_statusline` is on, and it never replaces a team's committed one. Earlier
+  installs move out of `settings.json` once.
+- **Options and upgrades.** Options are `/config` rows (`userConfig`, read from `pluginConfigs` on
+  every render), so upgrades write no `.bak` and lose nothing. An upgrade over an edited `CONFIG`
+  lists each edit and its option.
+- **Additions:**
+  - rate-limit reset countdowns and a pace projection;
+  - the gateway spend limit;
+  - fast, effort and output-style badges;
+  - a clickable PR;
+  - acf-whip's autopilot round and live `/go`;
+  - a `subagentStatusLine` for the agent panel, with no dollar figure;
+  - fitting `COLUMNS` by dropping the lowest-priority segments;
+  - one `git status --porcelain=v2` call with optional locks off;
+  - the long-context price tier.
+- **Ownership.** The installer claims only exactly `.claude/scripts/status-line.py`. It never
+  replaces a script without its version marker, and it never rewrites a settings file it can't
+  parse.
+- **Tests.** The plugin ships its first suite (`acf-mission-control/tests/`, 72 tests).
 
 **acf-whip** runs a backlog as deterministic dynamic workflows. `/task` breaks a scope into atomic
 tasks with dependencies. `/go` runs them to completion: it dispatches workers in parallel, each in
@@ -361,7 +393,7 @@ acf-tools/
 ├── acf-challenger-mode/             # Logic validation (6 files)
 ├── acf-arazor-mode/                 # Production verification (7 files)
 ├── acf-nitro/                       # Parallel enforcement (7 files)
-├── acf-mission-control/             # Status HUD (7 files)
+├── acf-mission-control/             # Status HUD (9 files)
 ├── acf-librarian/                   # Convention enforcement (14 files)
 ├── acf-whip/                        # The ACF cycle + workflow automation (195 files; skills/ + workflows/ + adapters/ + spec-tools/ + tests/)
 └── acf-advisor/                     # Second-opinion LLM client (17 files)
@@ -749,4 +781,4 @@ The plugins create documentation in the projects they are installed in:
 **Repository Version**: v1.0
 **Last Updated**: 2026-10-29
 **Marketplace Plugins**: 7
-**Total Files**: 272 (tracked)
+**Total Files**: 274 (tracked)

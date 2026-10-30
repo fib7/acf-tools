@@ -2,6 +2,103 @@
 
 All notable changes to acf-mission-control. The format loosely follows Keep a Changelog.
 
+## 1.4.0: honest gauges, the signals Claude Code now sends, out of your committed files
+
+### Fixed
+
+- **The cache read `cold` for subscribers whose cache was still warm.** The indicator assumed a
+  five-minute cache. A Claude subscription's main conversation is cached for an hour, so every
+  subscriber saw `○ cold` after five idle minutes. The HUD now shows Claude Code's own
+  `prompt_cache` state (v2.1.251+). On older clients it estimates with one hour when it sees
+  subscription rate limits, five minutes otherwise.
+- **The context gauge measured the wrong limit.** It showed the share of the full window, while
+  Claude Code compacts earlier:
+  - at about 967k on native-1M models;
+  - wherever `/autocompact`, `autoCompactWindow` or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` sets it.
+
+  A 1M model set to compact at 300k read `29%` in green one prompt before compaction. The gauge now
+  measures against the compact point (see Changed).
+- **The installer overrode your status line and committed it for your team.** It wrote
+  `statusLine` into `.claude/settings.json`. That file is shared, and project settings outrank user
+  settings, so in every repository it silently replaced the status line you set in
+  `~/.claude/settings.json`. See Changed.
+- **Upgrades wrote `status-line.py.bak`, and edits to `CONFIG` were lost with it.** No backup is
+  written now. Options live in `/config` and survive upgrades. When an upgrade replaces a copy whose
+  `CONFIG` you edited, the session-start message lists each edit and the option to set instead.
+  `price_map: False` is still carried forward.
+- **Exclude entries were written for the wrong path when the project was reached through a
+  symlink.** This was found by the new tests on macOS's `/var` → `/private/var`. Git reports the
+  resolved top level, so the relative path climbed out with `../..` and matched nothing. Both
+  sides are resolved now.
+- **Per-session state lived in `/tmp` under predictable names and was never cleaned.** It moved
+  to `~/.cache/acf-mission-control/state/` (mode 0700). It is pruned after a week and rewritten
+  only when something changed. `/tmp/mc-*` files left by older builds are removed once they have
+  been idle for a day.
+- **One malformed field no longer blanks the status line.** A wrong-typed field, an odd transcript
+  record, or a half-written character in acf-whip's state now costs only its own segment or row.
+  Before, it crashed the script.
+- **Requests over 200k input tokens were billed at the base rate.** This applied where the rate
+  table publishes a long-context tier (some Bedrock models). Those tiers are kept now, and the
+  cached table refreshes once to pick them up.
+
+### Changed
+
+- **The context gauge is a trend.**
+  - `ctx ▂▂▂▂▃▃▃▄ 142k → compact @967k`: one bar per recent prompt, with its height measured against
+    the compact point on a square-root scale.
+  - A compaction shows as a drop.
+  - The compact point comes from the env var, then the `compact_at` option, then `modelSettings`
+    and `autoCompactWindow`, then the documented default, held to 100k–1M as Claude Code does.
+- **Install footprint.**
+  - The status line is configured in `.claude/settings.local.json`, never in the committed
+    `settings.json`, and both local files go into `.git/info/exclude` unless git already ignores
+    or tracks them.
+  - It no longer installs over a status line in your user or managed settings unless
+    `replace_user_statusline` is on. It never replaces a team's committed one.
+  - An install from an earlier build moves out of `settings.json` once.
+  - It changes only what it wrote. A status line is Mission Control's only if its command is exactly
+    `.claude/scripts/status-line.py`. A script at that path without the version marker is never
+    replaced. A settings file that isn't valid JSON is left alone. Settings are written atomically,
+    with non-ASCII text kept as written.
+- **Options are rows in `/config`** (`userConfig`), replacing edits to the script's `CONFIG`
+  block. Option pickers need Claude Code 2.1.271 or later, and older clients cannot load the plugin.
+  The status line reads your answers from `pluginConfigs` on every render. They are per user:
+  Claude Code reads `pluginConfigs` from user and managed settings only. Managed settings win, so an
+  organization's `price_map` off holds.
+- **Git is one call.** One `git status --porcelain=v2 --branch` with `GIT_OPTIONAL_LOCKS=0`
+  replaces four calls. It adds ahead/behind, untracked and conflicted counts and a detached-HEAD
+  commit, and it no longer takes `index.lock`.
+- The separate window segment (`200k`/`1M`) is gone: the compact point carries that information.
+  CONFIG keys `git_dirty`, `single_line`, `bar_width` and `cache_ttl` became the `git`, `layout`
+  and `spark_width` options. The cache TTL now comes from Claude Code.
+
+### Added
+
+- **Prompt cache.**
+  - A countdown to cold (`● 52m`).
+  - When cold or under two minutes from it, what the rebuild costs at the cache-write rate
+    (`○ cold · rebuild ≈$1.84`).
+  - The likely cause of a miss in the last 10 minutes.
+- **Rate limits.**
+  - A reset countdown (`5h 62% ↻1h40m`).
+  - Color from a projection of your pace, and when it reaches 100% before the reset, the time you
+    hit it (`5h 50% → 100% ~14:20`).
+- **Gateway spend limit**: `spend $314/$500 mo`.
+- **Badges**: `ϟfast`, the effort level, a non-default output style, and `@agent`.
+- **The open PR or merge request**, clickable through OSC 8 and colored by review state.
+- **acf-whip run status**: `⟳ auto r2/3` while an autopilot run is on, and `▶ /go it4` while `/go`
+  is running. It reads two small files with no git, and it is absent without acf-whip.
+- **Fits the terminal.** It reads `COLUMNS` and drops the lowest-priority segments first, never
+  cutting one in half. A limit you are about to hit and a cold cache are kept the longest.
+  `layout: auto` switches to one line under 100 columns.
+- **Subagent rows**: a `subagentStatusLine` for the agent panel. Each row shows status, type,
+  model, a context trend against the agent's window, elapsed time and the description. It has no
+  dollar figure, because a row's token count can't be priced honestly.
+- `--preview` renders every theme and both sample sessions at the current `COLUMNS` without touching
+  any state.
+- **A test suite**: `tests/`, 72 tests, run with
+  `uv run --no-project python -m unittest discover -s acf-mission-control/tests`.
+
 ## 1.3.5: open source under Apache-2.0
 
 - **Relicensed under the Apache License 2.0.** acf-mission-control was proprietary and view-only;
