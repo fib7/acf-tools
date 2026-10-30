@@ -1,7 +1,7 @@
 {
   "name": "acf-mission-control",
   "version": "1.3.5",
-  "description": "Mission Control HUD for Claude Code - two-line status line with 1M-context-aware fuel gauge, per-model colors, session cost, 5h/7d rate limits, git dirty state, and a prompt-cache-warmth indicator. Prices the whole session itself from transcript token usage - main thread plus subagent/workflow transcripts - against the LiteLLM rate table (refreshed daily, provider prefixes stripped, speed multipliers applied), so proxied models Claude Code cannot price no longer read as $0.00. Sleek monochrome glyphs by default, themeable (sleek/emoji/nerd/text). Self-upgrading.",
+  "description": "Mission Control HUD for Claude Code - a status line with a context trend measured against the auto-compact point, the real prompt-cache countdown and the cost of letting it go cold, rate limits with a projection of when you hit them, gateway spend limits, git, PR, effort/fast/output-style badges, and the acf-whip autopilot round. Drops segments by priority to fit the terminal. Also renders the agent panel's subagent rows. Prices the whole session itself (main thread plus subagent and workflow transcripts) against the LiteLLM rate table, so proxied models no longer read $0.00. Configured in /config; installs into personal settings only and never over your own status line. Self-upgrading.",
   "author": {
     "name": "ACF Project",
     "email": "acf@fib7.ai"
@@ -21,5 +21,154 @@
     "rate-limits",
     "1m-context",
     "self-upgrading"
-  ]
+  ],
+  "userConfig": {
+    "glyphs": {
+      "type": "string",
+      "title": "Glyph theme",
+      "description": "sleek needs no special font; nerd needs a Nerd Font; text uses no icons",
+      "options": [
+        "sleek",
+        "emoji",
+        "nerd",
+        "text"
+      ],
+      "default": "sleek"
+    },
+    "layout": {
+      "type": "string",
+      "title": "Layout",
+      "description": "auto uses two lines at 100+ columns and one line below that",
+      "options": [
+        "auto",
+        "two-line",
+        "one-line"
+      ],
+      "default": "auto"
+    },
+    "cost": {
+      "type": "boolean",
+      "title": "Show session cost",
+      "description": "Self-priced from transcript usage when the rate table knows the model, else Claude Code's own figure",
+      "default": true
+    },
+    "rate_limits": {
+      "type": "boolean",
+      "title": "Show rate and spend limits",
+      "description": "5-hour and 7-day usage with reset countdown and projection, and a gateway spend limit",
+      "default": true
+    },
+    "git": {
+      "type": "boolean",
+      "title": "Show git status",
+      "description": "Branch, ahead/behind, and modified, staged, untracked and conflicted counts",
+      "default": true
+    },
+    "cache": {
+      "type": "boolean",
+      "title": "Show prompt cache",
+      "description": "Time until the cache goes cold, and what rebuilding it would cost",
+      "default": true
+    },
+    "duration": {
+      "type": "boolean",
+      "title": "Show session duration",
+      "description": "Wall-clock time of the session",
+      "default": true
+    },
+    "lines": {
+      "type": "boolean",
+      "title": "Show lines changed",
+      "description": "Lines added and removed this session",
+      "default": true
+    },
+    "badges": {
+      "type": "boolean",
+      "title": "Show mode badges",
+      "description": "Fast mode, effort level, a non-default output style and the agent name",
+      "default": true
+    },
+    "pr": {
+      "type": "boolean",
+      "title": "Show pull request",
+      "description": "The open PR or merge request for the branch, as a clickable link",
+      "default": true
+    },
+    "acf_status": {
+      "type": "boolean",
+      "title": "Show acf-whip run status",
+      "description": "The autopilot round and a live /go run, when acf-whip is in use",
+      "default": true
+    },
+    "subagent_rows": {
+      "type": "boolean",
+      "title": "Render subagent rows",
+      "description": "Replace the agent panel's rows with model, context trend and elapsed time",
+      "default": true
+    },
+    "spark_width": {
+      "type": "number",
+      "title": "Context trend width",
+      "description": "How many recent prompts the context sparkline shows",
+      "default": 8,
+      "min": 3,
+      "max": 24
+    },
+    "ctx_warn": {
+      "type": "number",
+      "title": "Context warning (%)",
+      "description": "Yellow at this share of the auto-compact point",
+      "default": 70,
+      "min": 1,
+      "max": 100
+    },
+    "ctx_crit": {
+      "type": "number",
+      "title": "Context critical (%)",
+      "description": "Red at this share of the auto-compact point",
+      "default": 90,
+      "min": 1,
+      "max": 100
+    },
+    "cost_warn": {
+      "type": "number",
+      "title": "Cost warning ($)",
+      "description": "Yellow at this session cost",
+      "default": 5,
+      "min": 0,
+      "max": 100000
+    },
+    "cost_crit": {
+      "type": "number",
+      "title": "Cost critical ($)",
+      "description": "Red at this session cost",
+      "default": 20,
+      "min": 0,
+      "max": 100000
+    },
+    "compact_at": {
+      "type": "string",
+      "title": "Auto-compact point",
+      "description": "auto, or the window you pass to claude --autocompact (for example 500k), which the status line cannot see",
+      "default": "auto"
+    },
+    "price_map": {
+      "type": "boolean",
+      "title": "Price with the LiteLLM rate table",
+      "description": "Off shows Claude Code's own cost figure and stops all network access",
+      "default": true
+    },
+    "price_aliases": {
+      "type": "string",
+      "title": "Price aliases",
+      "description": "Pin model ids to rate-table keys: model=key, model2=key2",
+      "default": ""
+    },
+    "replace_user_statusline": {
+      "type": "boolean",
+      "title": "Replace my own status line",
+      "description": "Install Mission Control even where your user or managed settings already set a status line",
+      "default": false
+    }
+  }
 }
