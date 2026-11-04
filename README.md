@@ -407,5 +407,4 @@ The cycle borrows its sequencing and presentation from [the-gibson](https://gith
 and ideas about compounding lessons from [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin).
 The GapTrap spec tool talks to [GapTrap](https://gaptrap.ai).
 
-Copyright 2025-2026 Fibonacci Seven, LLC. Licensed under the [Apache License, Version 2.0](LICENSE). Each
-plugin carries its own copy of the license in its directory.
+Copyright 2025-2026 Fibonacci Seven, LLC. Licensed under the [Apache License, Version 2.0](LICENSE). Each plugin carries its own copy of the license in its directory. The Apache-2.0 license applies to all versions of this work, including those distributed before 2026-10-28, and replaces the proprietary terms in those versions' `LICENSE` files.

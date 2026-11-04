@@ -320,4 +320,4 @@ uv run --no-project python -m unittest discover -s acf-mission-control/tests
 
 ## License
 
-Copyright 2025-2026 Fibonacci Seven, LLC. Licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE).
+Copyright 2025-2026 Fibonacci Seven, LLC. Licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE). The Apache-2.0 license applies to all versions of this work, including those distributed before 2026-10-28, and replaces the proprietary terms in those versions' `LICENSE` files.
