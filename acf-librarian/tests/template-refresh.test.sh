@@ -18,7 +18,9 @@
 #   - the manifest covers what ships now, holds no digest nothing justifies, and the generator reproduces
 #     it (committed digests and seeds kept, uncommitted drafts dropped, a failed `git show` skipped
 #     instead of recording sha256 of nothing);
-#   - a missing document that cannot be created is never reported as loaded from that file.
+#   - a missing document that cannot be created is never reported as loaded from that file;
+#   - a session in a linked worktree writes nothing: a task worktree with an untracked docs/ fails
+#     acf-whip's verify, and its clean-checkout then stashes the folder.
 #
 # Offline; every fixture lives under mktemp -d. Run: bash acf-librarian/tests/template-refresh.test.sh
 
@@ -410,5 +412,38 @@ git -C "$G3" branch -q -D fork
 bash "$G3/plug/skills/lib/gen-digests.sh" >/dev/null 2>&1
 check "a version that reached main only through a -s ours merge is recorded" \
   "grep -q \"\$(printf '# fork line v2\n' | sha)\" \"$G3/plug/content/.digests.json\""
+
+echo "== a linked worktree stays clean"
+LW="$WORK/linked"; git init -q -b main "$LW/repo"; LR="$LW/repo"
+git -C "$LR" config user.email t@t; git -C "$LR" config user.name t
+echo seed > "$LR/seed"; git -C "$LR" add -A; git -C "$LR" commit -qm seed --no-gpg-sign
+git -C "$LR" worktree add -q -b wt "$LW/wt" main
+OUT=$(run_hook "$LW/wt")
+check "a missing document is not written"        "[ ! -e \"$LW/wt/docs\" ] && [ -z \"\$(git -C \"$LW/wt\" status --porcelain)\" ]"
+check "...and the hook still answers"            "printf '%s' \"\$OUT\" | valid_json"
+check "...with the conventions injected"         "printf '%s' \"\$OUT\" | ctx | grep -qF \"\$(sed -n 1p \"$ROOT/$ORG_SRC\")\""
+check "...and no error status"                   "! printf '%s' \"\$OUT\" | ctx | grep -q 'Error initializing'"
+mkdir -p "$LW/wt/deep/er"
+run_hook "$LW/wt/deep/er" >/dev/null
+check "...nor from a directory inside it"        "[ ! -e \"$LW/wt/deep/er/docs\" ] && [ ! -e \"$LW/wt/docs\" ]"
+
+if [ "$HAVE_HISTORY" = 1 ]; then
+  mkdir -p "$LR/docs/acf/git"; cp "$OLD_ORG" "$LR/$ORG_DEST"; cp "$OLD_GIT" "$LR/$GIT_DEST"
+  git -C "$LR" add -A; git -C "$LR" commit -qm docs --no-gpg-sign
+  git -C "$LW/wt" merge -q --ff-only main
+  run_hook "$LW/wt" >/dev/null
+  check "an old pristine copy is not refreshed"  "cmp -s \"$OLD_ORG\" \"$LW/wt/$ORG_DEST\" && [ -z \"\$(git -C \"$LW/wt\" status --porcelain)\" ]"
+  run_hook "$LR" >/dev/null
+  check "...while the main checkout still is"    "! cmp -s \"$OLD_ORG\" \"$LR/$ORG_DEST\""
+fi
+
+SM="$WORK/sub"; git init -q -b main "$SM/outer"; git init -q -b main "$SM/inner"
+git -C "$SM/inner" config user.email t@t; git -C "$SM/inner" config user.name t
+echo x > "$SM/inner/x"; git -C "$SM/inner" add -A; git -C "$SM/inner" commit -qm x --no-gpg-sign
+git -C "$SM/outer" -c protocol.file.allow=always submodule --quiet add "$SM/inner" mod >/dev/null 2>&1
+if [ -f "$SM/outer/mod/.git" ]; then
+  run_hook "$SM/outer/mod" >/dev/null
+  check "a submodule is not a worktree: it still gets its documents" "[ -f \"$SM/outer/mod/$ORG_DEST\" ]"
+fi
 
 finish

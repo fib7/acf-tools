@@ -10,6 +10,7 @@ Behavior, per convention document (docs/acf/organization.md, docs/acf/git/commit
 - An UNEDITED copy of an older template: refresh it to the current template (1.3.0+)
 - EDITED or PINNED: never overwrite it; one notice line when the template changed since the copy was based on it
 - A pristine copy from a NEWER plugin: load it as is; one notice line to update the plugin
+- In a linked git worktree: write nothing (1.3.3); inject the copy there, or else the plugin template
 - Inject the project's copy with a STRICT compliance wrapper
 """
 
@@ -46,6 +47,24 @@ MARKER_RE = re.compile(r"^<!-- acf-librarian-template: \S+ sha256:([0-9a-f]{12,6
 
 def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def in_linked_worktree():
+    """Is this session inside a linked git worktree? Its documents come from the branch, through git. A
+    file written here is an untracked change in a tree another tool may need clean: acf-whip's task
+    worktrees refuse a dirty tree, then stash it. A submodule's .git is also a file, so the file's target
+    decides; a submodule stays a project of its own."""
+    here = Path.cwd()
+    for candidate in [here, *here.parents]:
+        marker = candidate / ".git"
+        if marker.is_dir():
+            return False
+        if marker.is_file():
+            try:
+                return "/worktrees/" in marker.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return False
+    return False
 
 
 def split_marker(text):
@@ -116,8 +135,9 @@ def sync(plugin_root, src_rel, dest_rel, known):
     """Install, refresh or read one convention document. Never overwrites an edited copy.
 
     Returns (outcome, text_to_inject, notice) with outcome one of 'installed' | 'refreshed' |
-    'loaded' | 'fallback' (a missing document that could not be created: the plugin template is
-    injected, and no project copy exists to claim it was loaded from). Raises InstallError when the
+    'loaded' | 'unwritten' (a missing document in a linked worktree: the plugin template is injected and
+    nothing is created) | 'fallback' (a missing document that could not be created: the plugin template
+    is injected, and no project copy exists to claim it was loaded from). Raises InstallError when the
     template itself cannot be read and ReadError when an existing copy cannot be read, so the caller
     keeps the pre-1.3.0 messages for both.
     """
@@ -132,6 +152,8 @@ def sync(plugin_root, src_rel, dest_rel, known):
             template = read_text(template_path)
         except Exception as exc:  # noqa: BLE001
             raise InstallError(exc)
+        if in_linked_worktree():
+            return ("unwritten", template, None)
         marked = MARKER_FMT.format(src=src_rel, digest=digest(template)[:12]) + "\n" + template
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)   # the document's own folder, as before
@@ -176,6 +198,8 @@ def sync(plugin_root, src_rel, dest_rel, known):
     if have in known.get(src_rel, ()):
         # Unedited, just old: a version this plugin shipped. The ONLY branch that can act on a
         # project that predates the marker, which is every project on the release that adds it.
+        if in_linked_worktree():
+            return ("loaded", body, None)
         marked = MARKER_FMT.format(src=src_rel, digest=current[:12]) + "\n" + template
         try:
             write_atomic(dest, marked)
@@ -224,6 +248,8 @@ def load(plugin_root, src_rel, dest_rel, known, title, what):
         status = "📚 Initialized {} with default conventions (you may customize this file)".format(dest_rel)
     elif outcome == "refreshed":
         status = "📚 Updated {} to the current plugin template (it was an unedited older copy; see git diff)".format(dest_rel)
+    elif outcome == "unwritten":
+        status = "📚 Using the plugin's {} conventions (linked worktree: nothing written)".format(what)
     elif outcome == "fallback":
         # The pre-1.3.0 status for a failed create. It then injected an error in place of the rules;
         # the notice below says the template was injected instead, and why the file is missing.
