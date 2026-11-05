@@ -45,6 +45,9 @@ phase22-cycle-e2e
 phase23-autopilot
 phase24-migrate-agents
 phase24-evidence-fields
+phase25-trunk-root
+phase25-recovery
+phase25-publish-guard
 $OPTIONAL
 "
 SUITES_MJS="
@@ -65,6 +68,7 @@ phase21-spec-task
 phase24-roles
 phase24-review-skip
 phase24-resolve-probe
+phase25-run-guards
 "
 
 TOTAL_PASS=0 TOTAL_FAIL=0 FAILED_SUITES="" SKIPPED=""
@@ -159,7 +163,7 @@ done
 # gate off silently instead of failing. So both halves are checked, like the child scripts above.
 # The autopilot's Stop hook handler is run directly by hooks.json, so without its mode bit every
 # turn end fails the hook and no autopilot run ever advances.
-for b in skills/lib/bin/acfw-cycle skills/lib/bin/acfw-spec skills/lib/bin/acfw-autopilot hooks/handlers/autopilot-stop.sh spec-tools/*/acfw-spec-*; do
+for b in skills/lib/bin/acfw-cycle skills/lib/bin/acfw-spec skills/lib/bin/acfw-autopilot hooks/handlers/autopilot-stop.sh hooks/handlers/publish-guard.sh spec-tools/*/acfw-spec-*; do
   if [ -x "$b" ] && bash -n "$b" 2>/dev/null; then
     printf '  %-34s ok    (syntax + executable)\n' "$(basename "$b")"
   else

@@ -5,6 +5,7 @@ Ensures task description style guide, task template, and workflow docs are initi
 """
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -105,6 +106,28 @@ def sync_artifact(plugin_root: Path, src_rel: str, dest_rel: str, version: str, 
     return ("stale-edited", local_v)
 
 
+def in_task_worktree(plugin_root: Path) -> bool:
+    """Is this session running inside one of acf-whip's task worktrees?
+
+    The managed documents sync to paths relative to the session's directory. In a task worktree that
+    leaves an untracked docs/ behind: verify then refuses the dirty tree, and the reviewer's clean-checkout
+    sweeps the folder into the shared refs/stash. The root keeps these documents current, so a session
+    here skips the sync. A main checkout answers from one file test, with no process spawned.
+    """
+    here = Path.cwd()
+    for candidate in [here, *here.parents]:
+        marker = candidate / ".git"
+        if not marker.exists():
+            continue
+        if not marker.is_file():
+            return False
+        lib = plugin_root / "skills" / "lib" / "acfw-git.sh"
+        probe = '. "$1" && acfw_task_worktree_owner "$2" >/dev/null'
+        result = subprocess.run(["bash", "-c", probe, "_", str(lib), str(candidate)], capture_output=True, timeout=5)
+        return result.returncode in (0, 2)
+    return False
+
+
 def main() -> None:
     """Main entry point for SessionStart hook."""
     try:
@@ -116,7 +139,11 @@ def main() -> None:
         version = plugin_version(plugin_root)
         known = known_digests(plugin_root)
         refreshed, stale, unreadable = [], [], []
-        for src_rel, dest_rel in MANAGED:
+        try:
+            managed = [] if in_task_worktree(plugin_root) else MANAGED
+        except Exception:  # noqa: BLE001 - non-blocking by contract; a failed probe syncs as before
+            managed = MANAGED
+        for src_rel, dest_rel in managed:
             # Guard EACH artifact, not the loop. Before 3.3.0 this hook short-circuited on
             # `target_path.exists()` and never touched a destination; it now reads and writes every
             # managed document on every session, which introduces failure modes the old code could not

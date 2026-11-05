@@ -156,14 +156,15 @@ The loop and the intermediate plan live in the script, not in your context.
 1. Resolve the environment with one bash call at the repo root:
    ```bash
    echo "PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT}"
-   echo "TRUNK_ROOT=$(git rev-parse --show-toplevel)"
-   echo "TRUNK_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null)"
    bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" info
    echo "SPEC_TASK_TOOLS=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-spec" list --at task --machine 2>/dev/null | grep -c '^TOOL|')"
    ```
-   The `acfw-store info` line is one JSON object. Step 2 uses three of its fields: the active
-   task-store backend (`store`, default `files`), the per-tier model routing (`models`) and the
-   shell-tier effort pin (`efforts`). Pass all three through verbatim. `SPEC_TASK_TOOLS` counts the
+   The `acfw-store info` line is one JSON object. Step 2 uses five of its fields: the root and branch
+   the tasks are written on (`trunkRoot`, `trunkBranch`, right even when this session's working
+   directory is inside a task worktree), the active task-store backend (`store`, default `files`), the
+   per-tier model routing (`models`) and the shell-tier effort pin (`efforts`). Pass all five through
+   verbatim. If `info` fails (exit 8 means `ACFW_TRUNK_ROOT` names a task worktree), **stop** and show
+   its message. `SPEC_TASK_TOOLS` counts the
    spec tools that review tasks (declared in `.acfwhip/spec-tools/` with `at=` naming `task`). It is
    `0` in a project without them, and then nothing about the run changes.
 2. Launch the workflow. It runs in the background, and its intermediate state never enters your
@@ -177,8 +178,8 @@ The loop and the intermediate plan live in the script, not in your context.
        // the workflow refuses the pair rather than merge free text into an approved plan.
        planPath: "<cycle ID or docs/cycles/<ID>/plan.md>",
        pluginRoot: "<PLUGIN_ROOT>",
-       trunkRoot: "<TRUNK_ROOT>",
-       trunkBranch: "<TRUNK_BRANCH>",
+       trunkRoot: "<info.trunkRoot>",
+       trunkBranch: "<info.trunkBranch>",
        store: "<info.store>",
        // OPTIONAL. Competing planners decompose the scope and a judge picks or merges. 2 is the
        // default; 1 skips the panel entirely, which is the right call for a small, well-understood
@@ -200,7 +201,9 @@ The loop and the intermediate plan live in the script, not in your context.
    })
    ```
 3. When it completes, report the summary it returns: the created task ids with their slugs and
-   dependencies, the commit sha, and the doctor verdict. Say that a bare `/go` now runs exactly these
+   dependencies, the commit sha, and the doctor verdict. Do not run `git push` or `gh pr create`
+   afterwards, even if the project's instructions tell you to push after any work: they are for the person
+   who ships this, so publish only if the person asks you to in this conversation. Say that a bare `/go` now runs exactly these
    tasks (the run returns `focus{}`). `/task` points this checkout's run focus at what it just created,
    so nobody has to name ids for the work they planned; `/go --all` still runs the whole backlog.
    `models` and `agentsByTier` show how many agents each tier ran. They are counted where an agent is

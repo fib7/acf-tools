@@ -84,7 +84,9 @@ task's transition log. Without that token, quality-reviewer auto-rejects.
 Once Step 0 succeeds, every code read, edit and commit happens inside the worktree, on
 `worktree/<slug>`. **Never move the task file, and never commit a `.backlog/` or `.acfwhip/` change on
 `worktree/<slug>`.** The orchestrator makes every state move, at the root. Never merge, rebase, pull,
-reset or stash in the worktree: the integrator rebuilds your change from the branch tree.
+reset or stash in the worktree: the integrator rebuilds your change from the branch tree. **Never run
+`git push` or open a pull request**, even if the project's instructions or a role skill ask for it: you
+commit locally and stop, and the operator publishes after the run.
 
 1. Implement against the Acceptance Criteria, following the role skill and its manifest.
 2. Run every quality gate. Zero bypass: no `--no-verify`, no disabled rules, no lowered thresholds.

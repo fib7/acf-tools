@@ -71,7 +71,7 @@ Every command below runs from the repository root. `B` is
 Put the cycle token after `set --` for `/retro <cycle>`; leave it bare for everything else.
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 B="${CLAUDE_PLUGIN_ROOT}/skills/lib/bin"
 set --  # the cycle token, for /retro <cycle>; nothing otherwise
 # >>> retro-status (tests/phase17 runs this block against the real acfw-cycle; keep it self-contained)
@@ -110,7 +110,7 @@ Apply the first rule that matches:
 For a cycle, read its record (the script already validated the folder):
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 . "${CLAUDE_PLUGIN_ROOT}/skills/lib/acfw-plan.sh" || exit 1
 d='<plan>'; d=${d%/}; d=${d%/plan.md}; d=${d%/record.md}; d=${d%/retro.md}; ID=${d##*/}; d="docs/cycles/$ID"
 # A tracked cycle's truth is its record at HEAD (approval is its first commit); a draft is only on disk.
@@ -133,7 +133,7 @@ From here on, `<plan>` and `<ID>` are the `ID=` value.
 ## Step 2: read the triggers
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 IN=$(mktemp -d "${TMPDIR:-/tmp}/acfw-retro.XXXXXX") || exit 1
 bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-cycle" triggers '<plan>' > "$IN/triggers.txt"
 rc=$?; cat "$IN/triggers.txt"; echo "IN=$IN"; exit "$rc"
@@ -154,7 +154,7 @@ an actions cycle through the triggered path, so a clean close would drop them.
 ## Step 3: clean close (zero agents)
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-cycle" close '<plan>' none
 ```
 
@@ -171,7 +171,7 @@ Done.
 ## Step 4: begin the triggered retro
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-cycle" retro-begin '<plan>'
 ```
 
@@ -184,7 +184,7 @@ baseline. From here on, if HEAD moves or any path changes other than this retro'
 One call. It reads only the tasks this retro is about, through the store, whatever the backend.
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 B="${CLAUDE_PLUGIN_ROOT}/skills/lib/bin"
 MODE='<close | mid | planless>'
 CYC='<the ID from step 1; empty for a plan-less retro>'
@@ -411,7 +411,7 @@ RETIRE|<slug>        one per lesson under ## Retire; none when zero
 Fill the four variables from the agent's final lines and run:
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 B="${CLAUDE_PLUGIN_ROOT}/skills/lib/bin"
 MODE='<close | mid | planless>'
 DOC='<RETRO-DOC path>'
@@ -519,14 +519,14 @@ fi
 Mode `close` (a `--lesson` per LESSON line, `--actions` only when ACTIONS is not `none`):
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-cycle" close '<plan>' retro.md --lesson '<path>' --actions '<AID>'
 ```
 
 Mode `mid` (a doc and lessons, no `closed` row, no status change):
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" || exit 1
+TRUNK=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" root) && cd "$TRUNK" || exit 1
 bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-cycle" note '<plan>' retro.md --lesson '<path>'
 ```
 
@@ -592,6 +592,8 @@ store it reads.
   runs the `git rm`.
 - Commit anything outside `acfw-cycle close` and `acfw-cycle note`.
 - Run while `/go` runs, or analyze a retro-actions cycle or a cycle nobody has built yet.
+
+**Never publish after a retro.** Do not run `git push` or `gh pr create`, even if the project's instructions tell you to push after any work: they are for the person who ships this. Report and stop, and publish only if the person asks you to in this conversation.
 
 ## Related
 

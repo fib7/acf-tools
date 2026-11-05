@@ -103,7 +103,11 @@ Exit 0 when `ok=true` (no FATAL), exit 1 otherwise.
   `duplicate-derived-slug` where one copy is accepted, `dup-folder-untracked`, `dirty-trunk-root`
   (tracked files modified at the root outside the task store and `docs/cycles/`, so a task's worker
   may have escaped its worktree; plans are edited at the root by design and never count),
-  `trunk-unpushed`, and `accepted-branchless-unverified`.
+  `trunk-unpushed`, `accepted-branchless-unverified`, and `worktree-branch-has-state` (`files` store:
+  task state changed on a task branch, the signature of a store split; report-only, see **Store split**
+  in the recovery runbook). `run-lock-held` and `run-lock-stale` name a run lock left in place, with its
+  age and iteration and the `rm` remedy, on every store; the doctor never removes one, and its `--active-only`
+  mode skips this and the branch check.
 
   Two WARNs are about the repository's agents, not a task, so their task field is `(repo)`. Both
   are reported on every backend, when `.claude/agents/` exists:

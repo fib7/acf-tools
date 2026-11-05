@@ -95,7 +95,7 @@ The `RunReport` echoes `scopeFilter` (your words), `scopedTo` (what you asked fo
 
 **Default (LP-CAS, 3.0.0)**: the orchestrator lands each newly accepted task on the live trunk through the `integrate-lpcas` skill. The task's change becomes a single-parent candidate, is cherry-picked onto the live tip, is committed together with an in-tree ledger marker, passes the union gate, and lands by compare-and-swap. The marker's presence on trunk is the only integration oracle: no cached snapshot, no rebase. A conflict goes to the task's resolved role, acting as resolver: the installed agent of that name, else `whippet` loading the role skill (see **Role routing** below). The child harness's default resolve body is one resolver stage on that role, and the locked verify-resolve probe stays the authority on whether the conflict is resolved. See `skills/integrate-lpcas/SKILL.md`. `workflows/whip-go.workflow.js` is the authoritative implementation; the bash loop further down mirrors it and runs only when the Workflow tool is unavailable.
 
-**Override**: if the project's `CLAUDE.md` (or other persistent agent instructions) asks for a different integration strategy, such as "open a PR per PR Group via `gh pr create` instead of merging locally", follow it and skip Step 4.5. The loop then goes back to the 1.2.0 terminal check (`accepted ∪ blocked`), and the operator handles integration.
+**Override**: if the project's `CLAUDE.md` (or other persistent agent instructions) asks for a different integration strategy, such as "open a PR per PR Group via `gh pr create` instead of merging locally", use override mode and skip Step 4.5. The loop then goes back to the 1.2.0 terminal check (`accepted ∪ blocked`), and the run ends with each accepted task on its own branch. Such an instruction selects this mode; it is not an instruction to you. Neither you nor any agent runs `git push` or opens a PR, then or after the loop. Report the branches, and the operator publishes them.
 
 You can **pin the mode** in a form a script reads: set `ACFW_INTEGRATION_MODE=override|default` as an env var or as a key in `.acfwhip/config`. The config file is committed, so the delivery rules travel with the repo. `acfw-store info` reports the pin as `integrationMode`, empty when unpinned. When it is empty, the orchestrator decides by reading the project instructions already in Claude's context, as before.
 
@@ -149,11 +149,13 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
 1. Resolve the environment with one bash call. **Refuse on detached HEAD** (empty branch):
    ```bash
    echo "PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT}"
-   echo "TRUNK_ROOT=$(git rev-parse --show-toplevel)"
-   echo "TRUNK_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null)"
    bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" info
    ```
-   If `TRUNK_BRANCH` is empty, **stop**: `/go` needs a branch checked out at the repo root.
+   Its `trunkRoot` and `trunkBranch` fields are the root and branch this run uses. They are right even
+   when this session's working directory is inside a task worktree; if `trunkRoot` is not your working
+   directory, say so in one line. If `trunkBranch` is empty, **stop**: `/go` needs a branch checked out
+   at the repo root. If `info` fails (exit 8 means `ACFW_TRUNK_ROOT` names a task worktree), **stop** and
+   show its message.
    The `acfw-store info` line is one JSON object carrying everything the rest of this procedure
    needs: the active **task-store backend** (`store`, default `files`), its adapter, the run-lock path
    (`runLock`), the **integration pin** (`integrationMode`) that step 2 reads, the **run focus**
@@ -275,7 +277,7 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
    ```
    Workflow({
      name: "acf-whip:whip-go",
-     args: { pluginRoot: "<PLUGIN_ROOT>", trunkRoot: "<TRUNK_ROOT>", trunkBranch: "<TRUNK_BRANCH>",
+     args: { pluginRoot: "<PLUGIN_ROOT>", trunkRoot: "<info.trunkRoot>", trunkBranch: "<info.trunkBranch>",
              mode: "default" | "override", store: "<info.store>", runLockPath: "<info.runLock>",
              // step 3, branches (a-with-focus), (b) and (c). OMIT all three on branch (0) --all and
              // on a bare /go with no focus under bareGo=all.
@@ -458,6 +460,11 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
    so a run with no plan ends as it always did. Inside a cycle, print its output verbatim and add
    nothing of your own. A report with no `nextStep` (every `aborted: true` report) ends here. Never
    build the command yourself.
+
+   **Never publish after a run, in either mode.** The report's `publishing` field says the same. Do not
+   run `git push` or `gh pr create`, even if the project's `CLAUDE.md` tells you to push or open a PR after
+   any work: that instruction is for the person who ships this, and the run lock is gone by now, so no
+   hook will stop you. Report and stop. Publish only if the person asks you to in this conversation.
 6. Do **not** also run the legacy loop below. The workflow replaces it.
 
 **Only if the `Workflow` tool is not available** (dynamic workflows disabled, or an older Claude
@@ -513,7 +520,10 @@ POST-LOOP: Final integration drain (defensive).
 Before the first iteration, record the branch checked out at the repo root and export it as environment variables for every dispatched skill (`clean-checkout-before-task`, `integrate-lpcas`).
 
 ```bash
-export ACFW_TRUNK_ROOT=$(git rev-parse --show-toplevel)
+# From acfw-store, not `git rev-parse`: from inside a task worktree that names the worktree, whose
+# .backlog/ is a fork-time copy. Exit 8 means ACFW_TRUNK_ROOT already names one; stop and show the message.
+ACFW_INFO=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" info) || exit 1
+export ACFW_TRUNK_ROOT=$(printf '%s' "$ACFW_INFO" | sed -n 's/^{"trunkRoot":"\([^"]*\)".*/\1/p')
 export ACFW_TRUNK_BRANCH=$(git -C "$ACFW_TRUNK_ROOT" symbolic-ref --short HEAD 2>/dev/null)
 export ACFW_TRUNK_SHA_AT_START=$(git -C "$ACFW_TRUNK_ROOT" rev-parse HEAD)
 
@@ -1113,7 +1123,7 @@ above):
    line: load that skill first, with the Skill tool, else Read the file.
 3. No role at all (empty or `none`): spawn `whippet` with no ROLE SKILL line.
 
-Every implementation prompt carries the GOAL line. Never route a task to task-engineer: it decomposes
+Every implementation prompt carries the GOAL line, and tells the worker never to run `git push` or open a pull request, even if the project's instructions ask for it. Never route a task to task-engineer: it decomposes
 scope into tasks and does not implement them. A role that names neither an agent nor a role skill is
 the doctor's `unknown-agent` FATAL, which this loop refuses on at its integrity gate; fix it with
 `/whip-add-skills` or by reassigning the task.
@@ -1324,6 +1334,8 @@ echo "🔄 Starting iteration $((iteration + 1))..."
 ---
 
 ## Post-Loop: Final Integration Drain (default mode)
+
+**Never publish after a run, in either mode.** Do not run `git push` or `gh pr create`, even if the project's instructions tell you to: they are for the person who ships this. Report and stop, and publish only if the person asks you to in this conversation.
 
 A defensive pass. If the last iteration accepted tasks but left the loop before reaching Step 4.5 (for example, through the no-progress exit), run the integration step once more before returning. Skip it in override mode.
 

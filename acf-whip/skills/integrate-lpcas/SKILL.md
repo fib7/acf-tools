@@ -62,7 +62,7 @@ markdown.
 | exit | verdict | meaning |
 |---|---|---|
 | 0 | `integrated` / `already-integrated` | landed, or idempotent skip |
-| 3 | `quarantine malformed-candidate` / `quarantine poison-ledger-write` | isolate this id only |
+| 3 | `quarantine malformed-candidate` / `quarantine poison-ledger-write` / `quarantine state-only-branch` | isolate this id only |
 | 4 | `no-candidate` | no `refs/acfw/patch/<key>` → nothing to integrate (terminal skip) |
 | 6 | `quality-fault` | union gate failed on the candidate tree (not a mechanism fault) |
 | 7 | `resolver-needed` | cherry-pick conflict; worktree left mid-pick; caller dispatches resolver, re-invokes `--post-resolver` |
