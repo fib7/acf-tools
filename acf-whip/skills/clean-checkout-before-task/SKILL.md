@@ -33,8 +33,7 @@ mutual exclusion. There is no lock file, daemon or scheduler.
 1. Resolve the `Worktree:` slug from the task front-matter (missing → exit 1 for code tasks). Only
    the first `Worktree:` line counts, so a store comment appended to a materialized spec that
    repeats the field cannot change the slug.
-2. Resolve trunk from `$ACFW_TRUNK_ROOT` / `$ACFW_TRUNK_BRANCH` (set by `/go`), else from git. Run
-   from inside a task worktree, that is the root that owns it, never the worktree.
+2. Resolve trunk from `$ACFW_TRUNK_ROOT` / `$ACFW_TRUNK_BRANCH` (set by `/go`), else from git. Run from inside a task worktree, that is the root that owns it, never the worktree.
 3. Lazy-create `.worktree/<slug>` on `worktree/<slug>` from the local trunk, and record the fork
    base (`refs/acfw/forkbase/<slug>` = the trunk SHA the branch's code sits on). If the branch
    already exists but its directory is gone (a reaped worktree, or one an older release made), the

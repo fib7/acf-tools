@@ -5,12 +5,7 @@ are recorded only in the git history.
 
 ## 1.3.3: a session in a linked worktree writes nothing
 
-- **The hook no longer writes convention documents into a linked git worktree.** It wrote to paths relative
-  to the session's directory, so a session started in a worktree installed or refreshed `docs/acf/*` there,
-  as an uncommitted change. In an acf-whip task worktree that change blocks the task: `verify` refuses a dirty
-  tree, then `clean-checkout` sweeps the file into the shared `refs/stash`. A session there now injects the
-  copy on its branch, or the plugin template when the branch has none, and writes nothing. Main checkouts and
-  submodules behave as before.
+- **The hook no longer writes convention documents into a linked git worktree.** It wrote to paths relative to the session's directory, so a session started in a worktree installed or refreshed `docs/acf/*` there, as an uncommitted change. In an acf-whip task worktree that change blocks the task: `verify` refuses a dirty tree, then `clean-checkout` sweeps the file into the shared `refs/stash`. A session there now injects the copy on its branch, or the plugin template when the branch has none, and writes nothing. Main checkouts and submodules behave as before.
 
 ## 1.3.2: a compression example without TodoWrite
 

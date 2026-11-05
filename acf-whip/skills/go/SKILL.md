@@ -151,17 +151,7 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
    echo "PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT}"
    bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" info
    ```
-   Its `trunkRoot` and `trunkBranch` fields are the root and branch this run uses. They are right even
-   when this session's working directory is inside a task worktree; if `trunkRoot` is not your working
-   directory, say so in one line. If `trunkBranch` is empty, **stop**: `/go` needs a branch checked out
-   at the repo root. If `info` fails (exit 8 means `ACFW_TRUNK_ROOT` names a task worktree), **stop** and
-   show its message.
-   The `acfw-store info` line is one JSON object carrying everything the rest of this procedure
-   needs: the active **task-store backend** (`store`, default `files`), its adapter, the run-lock path
-   (`runLock`), the **integration pin** (`integrationMode`) that step 2 reads, the **run focus**
-   (`focusFile`, `focusCount`) and the bare-`/go` policy (`bareGo`) that step 3 branches on, and the
-   per-tier **model routing** (`models`) and **effort pin** (`efforts`) that step 4 passes through.
-   Read it once here; do not re-run it.
+   Its `trunkRoot` and `trunkBranch` fields are the root and branch this run uses. They are right even when this session's working directory is inside a task worktree; if `trunkRoot` is not your working directory, say so in one line. If `trunkBranch` is empty, **stop**: `/go` needs a branch checked out at the repo root. If `info` fails (exit 8 means `ACFW_TRUNK_ROOT` names a task worktree), **stop** and show its message. The `acfw-store info` line is one JSON object carrying everything the rest of this procedure needs: the active **task-store backend** (`store`, default `files`), its adapter, the run-lock path (`runLock`), the **integration pin** (`integrationMode`) that step 2 reads, the **run focus** (`focusFile`, `focusCount`) and the bare-`/go` policy (`bareGo`) that step 3 branches on, and the per-tier **model routing** (`models`) and **effort pin** (`efforts`) that step 4 passes through. Read it once here; do not re-run it.
 2. Decide the integration mode from the pin you just read. If `integrationMode` is non-empty, use it
    **verbatim** as `args.mode` and do not reason about it further. Only when it is empty, decide by
    reading the project's `CLAUDE.md`/`AGENTS.md` (already in your context): `override` if they ask
@@ -461,10 +451,7 @@ across iterations**. The legacy loop grows your context every iteration. Prefer 
    nothing of your own. A report with no `nextStep` (every `aborted: true` report) ends here. Never
    build the command yourself.
 
-   **Never publish after a run, in either mode.** The report's `publishing` field says the same. Do not
-   run `git push` or `gh pr create`, even if the project's `CLAUDE.md` tells you to push or open a PR after
-   any work: that instruction is for the person who ships this, and the run lock is gone by now, so no
-   hook will stop you. Report and stop. Publish only if the person asks you to in this conversation.
+   **Never publish after a run, in either mode.** The report's `publishing` field says the same. Do not run `git push` or `gh pr create`, even if the project's `CLAUDE.md` tells you to push or open a PR after any work: that instruction is for the person who ships this, and the run lock is gone by now, so no hook will stop you. Report and stop. Publish only if the person asks you to in this conversation.
 6. Do **not** also run the legacy loop below. The workflow replaces it.
 
 **Only if the `Workflow` tool is not available** (dynamic workflows disabled, or an older Claude
@@ -1123,10 +1110,7 @@ above):
    line: load that skill first, with the Skill tool, else Read the file.
 3. No role at all (empty or `none`): spawn `whippet` with no ROLE SKILL line.
 
-Every implementation prompt carries the GOAL line, and tells the worker never to run `git push` or open a pull request, even if the project's instructions ask for it. Never route a task to task-engineer: it decomposes
-scope into tasks and does not implement them. A role that names neither an agent nor a role skill is
-the doctor's `unknown-agent` FATAL, which this loop refuses on at its integrity gate; fix it with
-`/whip-add-skills` or by reassigning the task.
+Every implementation prompt carries the GOAL line, and tells the worker never to run `git push` or open a pull request, even if the project's instructions ask for it. Never route a task to task-engineer: it decomposes scope into tasks and does not implement them. A role that names neither an agent nor a role skill is the doctor's `unknown-agent` FATAL, which this loop refuses on at its integrity gate; fix it with `/whip-add-skills` or by reassigning the task.
 
 ---
 

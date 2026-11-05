@@ -20,20 +20,12 @@ Findings are `SEVERITY|CODE|TASK_ID|DETAIL`, then `BREAKDOWN|<SEV>|code=count,â€
 
 **A FATAL has two scopes, and `/go` routes on the difference (3.4.0).**
 
-- **Repo-scoped** (`detached-head`, `worktree-wrong-branch`, `doctor-unavailable`,
-  `snapshot-unavailable`, an unreadable store): the checkout itself is unusable, so nothing can
-  proceed. These abort the run, as every FATAL did before 3.4.0.
-- **Task-scoped**: one card is malformed. `/go` **holds out that task** and runs the rest of the
-  board. A held-out task is never dispatched, transitioned or integrated; it still gates its
-  dependents, and its worktree slug stays reserved. The run ends `partial`, with `completed: false`
-  and `heldOut[]` naming what it refused to touch.
+- **Repo-scoped** (`detached-head`, `worktree-wrong-branch`, `doctor-unavailable`, `snapshot-unavailable`, an unreadable store): the checkout itself is unusable, so nothing can proceed. These abort the run, as every FATAL did before 3.4.0.
+- **Task-scoped**: one card is malformed. `/go` **holds out that task** and runs the rest of the board. A held-out task is never dispatched, transitioned or integrated; it still gates its dependents, and its worktree slug stays reserved. The run ends `partial`, with `completed: false` and `heldOut[]` naming what it refused to touch.
 
-A finding whose task field names nothing in the snapshot gates nothing. `/go` reports it under
-`fatalsNotGating` and does not act on it.
+A finding whose task field names nothing in the snapshot gates nothing. `/go` reports it under `fatalsNotGating` and does not act on it.
 
-**One exception**: the legacy markdown loop (no dynamic workflows) still refuses to run on any FATAL.
-It has no index to attribute a finding to a task and nowhere to record what it held out, and guessing
-by hand is the failure the classification exists to remove.
+**One exception**: the legacy markdown loop (no dynamic workflows) still refuses to run on any FATAL. It has no index to attribute a finding to a task and nowhere to record what it held out, and guessing by hand is the failure the classification exists to remove.
 
 Severity also depends on the dispatch path. A task in `accepted/` is terminal, so its structural defects are **advisory (WARN), never blocking**. Only an active task (`pending`, `in-progress`, `completed`, `in-review`) can draw a task-scoped FATAL.
 
@@ -176,13 +168,9 @@ Only when a run stops for good and one or two tasks need closing by hand:
 
 A run that finishes cleanly removes the lock itself. After a crash the lock expires on its own once 30 minutes pass without a heartbeat. To clear it sooner: `rm .backlog/.acfw-run.json`.
 
-On a non-files task store (`ACFW_STORE` set in `.acfwhip/config`) the lock lives at
-`.acfwhip/run/acfw-run.json` instead, with the same 30-minute window and the same `rm` override.
-`bash "$CLAUDE_PLUGIN_ROOT/skills/lib/bin/acfw-store" info` prints the active path (the `runLock`
-field).
+On a non-files task store (`ACFW_STORE` set in `.acfwhip/config`) the lock lives at `.acfwhip/run/acfw-run.json` instead, with the same 30-minute window and the same `rm` override. `bash "$CLAUDE_PLUGIN_ROOT/skills/lib/bin/acfw-store" info` prints the active path (the `runLock` field).
 
-`/whip-doctor` names a leftover lock (`run-lock-held`, `run-lock-stale`) with its age and the iteration
-it was at. It does not remove one.
+`/whip-doctor` names a leftover lock (`run-lock-held`, `run-lock-stale`) with its age and the iteration it was at. It does not remove one.
 
 ---
 
@@ -213,24 +201,14 @@ it was at. It does not remove one.
 /whip-move <task> pending    # bring it back
 ```
 
-This works on every backend, not just `files`. Both states are left out of every scan and out of the
-completion denominator, but they still resolve as dependencies. A task that depends on a paused one
-is reported as *gated, and here is why*, not as a dangling reference.
+This works on every backend, not just `files`. Both states are left out of every scan and out of the completion denominator, but they still resolve as dependencies. A task that depends on a paused one is reported as *gated, and here is why*, not as a dangling reference.
 
-**The task's worktree and branch survive.** `/whip-doctor --fix` never reaps the worktree of a parked
-or retired task. It reports `WARN|parked-task-worktree` and leaves the worktree alone, because that
-directory is often the only copy of work that has not landed. Remove it by hand when you are sure:
-`git worktree remove .worktree/<slug>` then `git branch -D worktree/<slug>`.
+**The task's worktree and branch survive.** `/whip-doctor --fix` never reaps the worktree of a parked or retired task. It reports `WARN|parked-task-worktree` and leaves the worktree alone, because that directory is often the only copy of work that has not landed. Remove it by hand when you are sure: `git worktree remove .worktree/<slug>` then `git branch -D worktree/<slug>`.
 
 Two things look like they should park a task and do not:
 
-- **Dropping it from a run focus.** A scoped run pulls in the unmet dependencies of everything in its
-  scope, so a dropped task that something else in the focus needs comes straight back. That is
-  correct: otherwise the dependent could never run. A focus is a selection, not a state.
-- **Setting a native `blocked`/`cancelled` status** on an API-backed board. Whip reads its own
-  metadata, not the native status, so the card stays runnable. The doctor reports this as
-  `WARN|native-hold` and, since 3.4.0, leaves the native status alone. Before 3.4.0 every `/go`
-  bootstrap "repaired" it, silently un-parking every card parked this way.
+- **Dropping it from a run focus.** A scoped run pulls in the unmet dependencies of everything in its scope, so a dropped task that something else in the focus needs comes straight back. That is correct: otherwise the dependent could never run. A focus is a selection, not a state.
+- **Setting a native `blocked`/`cancelled` status** on an API-backed board. Whip reads its own metadata, not the native status, so the card stays runnable. The doctor reports this as `WARN|native-hold` and, since 3.4.0, leaves the native status alone. Before 3.4.0 every `/go` bootstrap "repaired" it, silently un-parking every card parked this way.
 
 ---
 
@@ -253,13 +231,9 @@ The finding means integration was never *recorded*, not that the work is missing
 git log --oneline <trunk> -- <a path the task touched>
 ```
 
-**If the change is not on trunk**, the work was lost: move the task back (`/whip-move <stem> pending`)
-and let `/go` run it again. That is the case this WARN exists to catch.
+**If the change is not on trunk**, the work was lost: move the task back (`/whip-move <stem> pending`) and let `/go` run it again. That is the case this WARN exists to catch.
 
-**If the change is on trunk**, only a ledger marker clears it, because the marker is the oracle on
-every backend. On `files` you can ack it with `/whip-move <stem> accepted --integrated-at <sha>`
-instead, since the doctor's gate there accepts either. Every other backend has no stamp, because no
-adapter maps `Integrated-At`. Write the marker by hand, on trunk:
+**If the change is on trunk**, only a ledger marker clears it, because the marker is the oracle on every backend. On `files` you can ack it with `/whip-move <stem> accepted --integrated-at <sha>` instead, since the doctor's gate there accepts either. Every other backend has no stamp, because no adapter maps `Integrated-At`. Write the marker by hand, on trunk:
 
 ```bash
 KEY=<stem>
@@ -272,11 +246,8 @@ git add ".acfwhip/integrated/$SHARD/$KEY.json"
 git commit -m "chore: record out-of-band integration of $KEY"
 ```
 
-Only do this for a change you have *seen* on trunk. Every later run believes the marker, so a marker
-for work that never landed turns a visible warning into a silent hole: the task's dependents dispatch
-as if their prerequisite shipped.
+Only do this for a change you have *seen* on trunk. Every later run believes the marker, so a marker for work that never landed turns a visible warning into a silent hole: the task's dependents dispatch as if their prerequisite shipped.
 
-**Or leave it.** It is advisory, it gates nothing, and a standing WARN on a handful of historical
-tasks is a fair price for not writing ledger entries you are unsure of.
+**Or leave it.** It is advisory, it gates nothing, and a standing WARN on a handful of historical tasks is a fair price for not writing ledger entries you are unsure of.
 
 **`Integrated-At:` is display and operator-ack metadata, never the oracle.** The integrator neither reads nor writes it. Setting it lands no code; clearing it un-integrates nothing. Its one functional use is the ack above: the doctor's cross-slug dep gate accepts either a ledger marker **or** an `Integrated-At:` stamp, so stamping a verified branchless task with `/whip-move --integrated-at <sha>` clears the gate for its dependents. Stamp only what you have verified is on trunk.

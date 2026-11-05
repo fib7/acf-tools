@@ -159,14 +159,7 @@ The loop and the intermediate plan live in the script, not in your context.
    bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-store" info
    echo "SPEC_TASK_TOOLS=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/lib/bin/acfw-spec" list --at task --machine 2>/dev/null | grep -c '^TOOL|')"
    ```
-   The `acfw-store info` line is one JSON object. Step 2 uses five of its fields: the root and branch
-   the tasks are written on (`trunkRoot`, `trunkBranch`, right even when this session's working
-   directory is inside a task worktree), the active task-store backend (`store`, default `files`), the
-   per-tier model routing (`models`) and the shell-tier effort pin (`efforts`). Pass all five through
-   verbatim. If `info` fails (exit 8 means `ACFW_TRUNK_ROOT` names a task worktree), **stop** and show
-   its message. `SPEC_TASK_TOOLS` counts the
-   spec tools that review tasks (declared in `.acfwhip/spec-tools/` with `at=` naming `task`). It is
-   `0` in a project without them, and then nothing about the run changes.
+   The `acfw-store info` line is one JSON object. Step 2 uses five of its fields: the root and branch the tasks are written on (`trunkRoot`, `trunkBranch`, right even when this session's working directory is inside a task worktree), the active task-store backend (`store`, default `files`), the per-tier model routing (`models`) and the shell-tier effort pin (`efforts`). Pass all five through verbatim. If `info` fails (exit 8 means `ACFW_TRUNK_ROOT` names a task worktree), **stop** and show its message. `SPEC_TASK_TOOLS` counts the spec tools that review tasks (declared in `.acfwhip/spec-tools/` with `at=` naming `task`). It is `0` in a project without them, and then nothing about the run changes.
 2. Launch the workflow. It runs in the background, and its intermediate state never enters your
    context:
    ```
@@ -200,23 +193,7 @@ The loop and the intermediate plan live in the script, not in your context.
      }
    })
    ```
-3. When it completes, report the summary it returns: the created task ids with their slugs and
-   dependencies, the commit sha, and the doctor verdict. Do not run `git push` or `gh pr create`
-   afterwards, even if the project's instructions tell you to push after any work: they are for the person
-   who ships this, so publish only if the person asks you to in this conversation. Say that a bare `/go` now runs exactly these
-   tasks (the run returns `focus{}`). `/task` points this checkout's run focus at what it just created,
-   so nobody has to name ids for the work they planned; `/go --all` still runs the whole backlog.
-   `models` and `agentsByTier` show how many agents each tier ran. They are counted where an agent is
-   charged, so a retried call shows up as the two agents it cost.
-   When the report has a `review` block, spec tools reviewed the tasks before they were written.
-   Report it as described under "Task-stage spec review" below. A task in `review.held` is **not** in
-   the focus, and a bare `/go` will not run it. A task in `review.waiting` is in the focus, but it
-   depends on a held task, so `/go` will not run it until that task is released:
-   do not count it among the tasks a bare `/go` runs now.
-   If it returns `aborted: true`, show the `defects` list and **stop**. Do not hand-write task files to
-   route around the validation gate. If it returns `error`, **or the `Workflow` call is refused
-   outright**, fall back to the legacy path below. A denied tool call returns no value at all, so the
-   `error` branch never sees it. Never retry with `scriptPath`, and never edit the user's settings.
+3. When it completes, report the summary it returns: the created task ids with their slugs and dependencies, the commit sha, and the doctor verdict. Do not run `git push` or `gh pr create` afterwards, even if the project's instructions tell you to push after any work: they are for the person who ships this, so publish only if the person asks you to in this conversation. Say that a bare `/go` now runs exactly these tasks (the run returns `focus{}`). `/task` points this checkout's run focus at what it just created, so nobody has to name ids for the work they planned; `/go --all` still runs the whole backlog. `models` and `agentsByTier` show how many agents each tier ran. They are counted where an agent is charged, so a retried call shows up as the two agents it cost. When the report has a `review` block, spec tools reviewed the tasks before they were written. Report it as described under "Task-stage spec review" below. A task in `review.held` is **not** in the focus, and a bare `/go` will not run it. A task in `review.waiting` is in the focus, but it depends on a held task, so `/go` will not run it until that task is released: do not count it among the tasks a bare `/go` runs now. If it returns `aborted: true`, show the `defects` list and **stop**. Do not hand-write task files to route around the validation gate. If it returns `error`, **or the `Workflow` call is refused outright**, fall back to the legacy path below. A denied tool call returns no value at all, so the `error` branch never sees it. Never retry with `scriptPath`, and never edit the user's settings.
 4. Do **not** also run the legacy steps. The workflow replaces them.
 
 ### Task-stage spec review
