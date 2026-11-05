@@ -36,7 +36,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 command -v jq >/dev/null 2>&1 || { echo "FATAL: acfw-doctor-generic.sh requires jq" >&2; exit 5; }
 
-REPO_ROOT="${1:-${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null)}}"
+REPO_ROOT=$(acfw_trunk_root "${1:-}") || exit 8
 [ -n "$REPO_ROOT" ] || { echo "FATAL: repo root unknown" >&2; exit 2; }
 # Integration mode, resolved BEFORE acfw_load_namespace (which sources the config and would clobber an
 # inherited ACFW_INTEGRATION_MODE, inverting env > config). The dispatcher exports it, so this is
@@ -79,6 +79,13 @@ if [ -d "$REPO_ROOT/.claude/agents" ]; then
   [ -f "$REPO_ROOT/.claude/agents/whippet.md" ] || emit WARN worker-not-installed "(repo)" "no .claude/agents/whippet.md — a task whose role is a skill runs on the default subagent; run /whip-init to install the whippet worker"
   [ -f "$REPO_ROOT/.claude/agents/workflow-architect.md" ] && emit WARN unused-agent "(repo)" ".claude/agents/workflow-architect.md is no longer used (acf-whip 3.7.0 runs the shipped harness without an architect) — delete it: git rm .claude/agents/workflow-architect.md"
 fi
+
+# ---- WARN: the run lock (3.7.1) ----
+# The dispatcher passes this battery no flags, so it also reports during a live run, where the lock is
+# that run's own. A WARN gates nothing, so that costs one line.
+# KEEP IN SYNC with doctor.sh (the two batteries share these finding codes).
+_lockf=$(acfw_run_lock_finding "$REPO_ROOT")
+[ -n "$_lockf" ] && emit WARN "${_lockf%%|*}" "(repo)" "${_lockf#*|}"
 
 # Does this backend answer hasCleanCheckoutToken in every state? The dispatcher resolves it from the
 # adapter's capabilities and injects it. Absent (a snapshot not produced by the dispatcher) => assume
@@ -278,6 +285,7 @@ END{
 # accepts it, so this must too.
 LIVE_SLUGS=$(printf '%s' "$SNAP" | jq -r --arg mode "$MODE" '.tasks[]? |
   select(.folder=="pending" or .folder=="in-progress" or .folder=="completed" or .folder=="in-review"
+         or .folder=="blocked" or .folder=="rejected"
          or ($mode=="override" and .folder=="accepted")
          or (.folder=="accepted" and ((.hasIntegratedAt // false) | not) and ((.integratedAt // "") == "") and (.hasWorktreeBranch // false)))
   | .slug // ""' | sort -u)
@@ -303,7 +311,7 @@ if [ -d "$REPO_ROOT/$ACFW_WORKTREE_DIR" ]; then
       elif [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then
         emit WARN orphaned-worktree-dirty "$slug" "$ACFW_WORKTREE_DIR/$slug has no live task but holds UNCOMMITTED changes — inspect, salvage, remove by hand"
       else
-        emit WARN orphaned-worktree "$slug" "$ACFW_WORKTREE_DIR/$slug has no pending/in-progress/completed/in-review task (remove: git worktree remove $ACFW_WORKTREE_DIR/$slug)"
+        emit WARN orphaned-worktree "$slug" "$ACFW_WORKTREE_DIR/$slug has no pending/in-progress/completed/in-review/blocked/rejected task (remove: git worktree remove $ACFW_WORKTREE_DIR/$slug)"
       fi
     fi
   done < <(find "$REPO_ROOT/$ACFW_WORKTREE_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)

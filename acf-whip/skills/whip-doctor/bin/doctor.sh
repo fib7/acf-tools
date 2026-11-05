@@ -22,7 +22,7 @@
 #                Accepted tasks are advisory-only (forced WARN, never a gate FATAL), so the FATAL set
 #                and the ok flag are UNCHANGED — only suppressed accepted advisories (WARN/REPAIRABLE
 #                counts) differ. Never combine with --fix (the startup gate uses the full --fix pass).
-#     REPO_ROOT  defaults to $ACFW_TRUNK_ROOT or `git rev-parse --show-toplevel`
+#     REPO_ROOT  defaults to $ACFW_TRUNK_ROOT, then the root that owns the cwd (acfw_trunk_root)
 #
 # Output (one line per finding, machine- and human-readable):
 #   SEVERITY|CODE|TASK_ID|DETAIL          SEVERITY in FATAL|REPAIRABLE|WARN
@@ -59,7 +59,7 @@ case "$MODE_ARG" in
   override|default|"") ;;
   *) echo "FATAL: --mode must be 'override' or 'default', got '$MODE_ARG'" >&2; exit 2;;
 esac
-REPO_ROOT="${1:-${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel)}}"
+REPO_ROOT=$(acfw_trunk_root "${1:-}") || exit 8
 BL="$REPO_ROOT/.backlog"
 
 # ---- store guard (the ONLY thing between a non-files board and a destructive --fix) --------------
@@ -740,6 +740,15 @@ if [ "$FIX" = "1" ] && [ -n "$DUP_LINES" ]; then
   done
 fi
 
+# ---- WARN: the run lock (3.7.1) ----
+# A run stopped by hand leaves its heartbeat behind, and the next /go refuses over it for half an hour.
+# Skipped under --active-only, which is a live run's own scan reading its own lock.
+# KEEP IN SYNC with acfw-doctor-generic.sh (the two batteries share these finding codes).
+if [ "$ACTIVE_ONLY" = 0 ]; then
+  _lockf=$(acfw_run_lock_finding "$REPO_ROOT" files)
+  [ -n "$_lockf" ] && emit WARN "${_lockf%%|*}" "(repo)" "${_lockf#*|}"
+fi
+
 # ---- Worktree registry checks ----
 # `accepted` is deliberately absent in default mode: the task's change is already on trunk, so its
 # worktree is spent and reaping it is the point. In OVERRIDE mode it is the opposite — nothing has
@@ -756,8 +765,13 @@ fi
 # following scan then reads hasWorktreeBranch=false, calls the task terminal, and the deliverable is
 # gone with nothing anywhere saying so. A slug is spent only once its change is ON trunk, which is
 # exactly what column 8 (integGate: Integrated-At or the ledger marker) records.
+#
+# `blocked` and `rejected` are live for the same reason (3.7.1). Both hold committed work that has landed
+# nowhere, and both are expected to come back: the unblock pass re-queues a blocked task, a rejected one
+# retries, and a task parked for a lost token is told outright to re-run /go. That re-run's bootstrap
+# --fix force-removed its clean worktree and -D'd its branch, with its stdout discarded.
 LIVE_SLUGS=$(awk -F'\t' -v mode="$MODE" '
-  $2=="pending"||$2=="in-progress"||$2=="completed"||$2=="in-review" {print $5; next}
+  $2=="pending"||$2=="in-progress"||$2=="completed"||$2=="in-review"||$2=="blocked"||$2=="rejected" {print $5; next}
   $2=="accepted" && (mode=="override" || ($8=="" && $11=="1")) {print $5}' "$TSV" | sort -u)
 
 # PARKED slugs (3.4.0). draft/archive are not in $ACTIVE, so they never reach $TSV and a paused
@@ -788,6 +802,22 @@ if [ -d "$REPO_ROOT/$ACFW_WORKTREE_DIR" ]; then
       *) continue ;;                # foreign / detached / plain dir — not ours
     esac
     [ "$actual" != "$ACFW_BRANCH_PREFIX/$slug" ] && emit FATAL worktree-wrong-branch "$slug" "$ACFW_WORKTREE_DIR/$slug is on '$actual', expected '$ACFW_BRANCH_PREFIX/$slug'"
+    # The signature of a store split (3.7.1): task state committed on a code-only branch. Report only:
+    # the integrator builds a default-mode candidate without the .backlog part, verify refuses it in
+    # override mode, and a bootstrap --fix that
+    # committed here would do it unattended, with its output discarded, on what may be the only copy of
+    # the work. Against the recorded fork base when it describes this branch; a missing ref, or one left
+    # by an earlier branch of this slug, falls back to merge-base. Trunk's own churn is never counted.
+    if [ "$ACTIVE_ONLY" = 0 ] && [ "$actual" = "$ACFW_BRANCH_PREFIX/$slug" ]; then
+      _sbase=$(git -C "$REPO_ROOT" rev-parse --verify -q "refs/acfw/forkbase/$slug" 2>/dev/null || true)
+      if [ -z "$_sbase" ] || ! git -C "$REPO_ROOT" merge-base --is-ancestor "$_sbase" "$actual" 2>/dev/null; then
+        _sbase=$(git -C "$REPO_ROOT" merge-base "$actual" HEAD 2>/dev/null || true)
+      fi
+      if [ -n "$_sbase" ]; then
+        _spaths=$(git -C "$REPO_ROOT" diff --name-only "$_sbase" "$actual" -- .backlog .acfwhip 2>/dev/null | wc -l | tr -d ' ')
+        [ "${_spaths:-0}" -gt 0 ] && emit WARN worktree-branch-has-state "$slug" "$_spaths path(s) under .backlog/ or .acfwhip/ changed on $actual since its fork base, so task state was written from inside this worktree. The root card is the truth. In default mode the integrator leaves the .backlog part out of the candidate; in override mode this branch is what gets published, so remove it first. See 'Store split' in the recovery runbook."
+      fi
+    fi
     if ! printf '%s\n' "$LIVE_SLUGS" | grep -qxF "$slug"; then
       if printf '%s\n' "$PARKED_SLUGS" | grep -qxF "$slug"; then
         emit WARN parked-task-worktree "$slug" "$ACFW_WORKTREE_DIR/$slug belongs to a task that is parked (draft) or retired (archive) — NOT removed, because it is often the only copy of work that has not landed. Resume that task (/whip-move <task> pending) to put the slug back in use, or remove the worktree by hand: git worktree remove $ACFW_WORKTREE_DIR/$slug && git branch -D $ACFW_BRANCH_PREFIX/$slug"
@@ -804,7 +834,7 @@ if [ -d "$REPO_ROOT/$ACFW_WORKTREE_DIR" ]; then
         git_with_lock_backoff -C "$REPO_ROOT" branch -D "$ACFW_BRANCH_PREFIX/$slug" >/dev/null 2>&1 || true
         emit REPAIRABLE orphaned-worktree "$slug" "removed (no live task on slug; worktree was clean)"
       else
-        emit REPAIRABLE orphaned-worktree "$slug" "$ACFW_WORKTREE_DIR/$slug has no pending/in-progress/completed/in-review task"
+        emit REPAIRABLE orphaned-worktree "$slug" "$ACFW_WORKTREE_DIR/$slug has no pending/in-progress/completed/in-review/blocked/rejected task"
       fi
     fi
   done < <(find "$REPO_ROOT/$ACFW_WORKTREE_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)
@@ -815,7 +845,9 @@ if [ -d "$BL/in-progress" ]; then
   now=$(date -u +%s)
   for f in "$BL/in-progress"/*.md; do
     [ -f "$f" ] || continue
-    last=$(grep -oE '\| [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \|' "$f" | tail -1 | tr -d '|' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    # sort first: append_log_row inserts newest-first, so the file's last row is its OLDEST. These stamps
+    # sort as text, which also reads a hand-kept oldest-first log right.
+    last=$(grep -oE '\| [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \|' "$f" | sort | tail -1 | tr -d '|' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
     [ -z "$last" ] && continue
     then_s=$(date -u -j -f "%Y-%m-%d %H:%M:%S" "$last" +%s 2>/dev/null || date -u -d "$last" +%s 2>/dev/null || echo "")
     [ -z "$then_s" ] && continue
