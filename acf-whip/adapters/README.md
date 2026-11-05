@@ -56,7 +56,7 @@ credentials live in the operator's shell and never in the repo.
 both skills branch on it, so it is also the first thing to check when a backend misbehaves:
 
 ```json
-{"store","configFile","adapter","runLock","integrationMode","bareGo","focusFile","focusCount",
+{"trunkRoot","trunkBranch","store","configFile","adapter","runLock","integrationMode","bareGo","focusFile","focusCount",
  "models":{"shell","judge","author"},"efforts":{"shell"},"contractVersion"}
 ```
 

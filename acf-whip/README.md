@@ -526,7 +526,7 @@ overwrites an existing file. Example output:
 
 - Claude Code CLI installed
 - Git repository for your project
-- Python 3.8+ (for the SessionStart hook and the autopilot's Stop hook)
+- Python 3.8+ (for the SessionStart hook, the autopilot's Stop hook and the publish guard)
 - jq (for `/whip` once a cycle or focus has tasks, and for every non-`files` task store)
 
 ### Install Plugin
@@ -1455,7 +1455,12 @@ re-run.
 | `.claude/agents/`, `.claude/skills/<role>/`, `docs/agents/`, `.backlog/README.md`, a `CLAUDE.md` section | `/whip-init`, `/whip-add-skills` (`--migrate` deletes the agent files it converts) | you commit them |
 | `.gitignore`, `.pre-commit-config.yaml`, `.prettierignore`, `.markdownlintignore` entries | `/whip-init` (keeps formatters out of `docs/cycles/`, whose bytes approval hashes, and out of `docs/acf/`, `.backlog/` and `.acfwhip/`) | you commit them |
 
-`/go` never pushes. What leaves your machine: task state, to a `multica` server or to Linear when
+`/go` never pushes, and neither do the agents it starts: a `PreToolUse` hook denies `git push` and
+pull-request commands while a run is live, and every worker prompt says so. The turn that reads the finished
+report gets the same rule in the report's `publishing` field, but the lock is gone by then, so only that text
+holds it. A project instruction to push does not count as asking; a person asking in the conversation does,
+and a person can always publish from their own terminal. The hook stops a model following instructions and
+is not a sandbox: `make pr` and git aliases get through. What leaves your machine: task state, to a `multica` server or to Linear when
 you use those stores, and plan text, to the host a committed spec-tool declaration names.
 
 ---

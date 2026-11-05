@@ -1,4 +1,4 @@
-<!-- acf-whip-artifact: content/style/task-descriptions.md v3.7.0 -->
+<!-- acf-whip-artifact: content/style/task-descriptions.md v3.7.1 -->
 # Task Description Style
 
 ## For: task-engineer, whenever it writes a task

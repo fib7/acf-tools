@@ -1,4 +1,4 @@
-<!-- acf-whip-artifact: content/backlog/task-template.md v3.7.0 -->
+<!-- acf-whip-artifact: content/backlog/task-template.md v3.7.1 -->
 # Task Template
 
 ## Use this exact format for every task file

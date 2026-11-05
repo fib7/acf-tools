@@ -1,4 +1,4 @@
-<!-- acf-whip-artifact: content/backlog/workflow.md v3.7.0 -->
+<!-- acf-whip-artifact: content/backlog/workflow.md v3.7.1 -->
 # Task Workflow
 
 ## Pluggable task store (3.1.0)
@@ -342,7 +342,7 @@ what "terminal" means, or the run aborts on their disagreement.
 Two ways to select it:
 
 - **Pinned** (preferred when the answer must not vary per run): `ACFW_INTEGRATION_MODE=override` as an env var or a key in the committed config (`.acfwhip/config`, or the legacy `.backlog/.acfw-config`; whichever the project has, and the first existing file wins). `acfw-store info` reports it as `integrationMode`. An unrecognized value is FATAL rather than a silent fallback, and a trailing `# comment` counts as part of the value.
-- **Unpinned**: `/go` decides per run by reading the project's `CLAUDE.md`/`AGENTS.md` (for example, "open a PR per `PR Group:` via `gh pr create` instead of merging locally"), following Claude's instruction-priority hierarchy.
+- **Unpinned**: `/go` decides per run by reading the project's `CLAUDE.md`/`AGENTS.md`. A line such as "open a PR per `PR Group:` via `gh pr create` instead of merging locally" selects this mode and stays an instruction to the operator: no agent pushes or opens a PR during or after the run. The decision follows Claude's instruction-priority hierarchy.
 
 Override mode does **not** push, run `gh pr create`, or read `PR Group` (stored, but it drives no
 behavior). It stops at accepted and leaves the rest to you. `.backlog/` state transitions are

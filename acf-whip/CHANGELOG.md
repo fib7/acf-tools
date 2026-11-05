@@ -2,6 +2,100 @@
 
 All notable changes to acf-whip. The format loosely follows Keep a Changelog.
 
+## 3.7.1: the trunk root is never a task worktree, and a run does not publish
+
+Fixes from a field report on 3.7.0. The store split between the root and a task worktree, recovery looped,
+a local run opened a real pull request, and the doctor said `ok=true` over a leftover run lock. The new
+`phase25` suites reproduce the split, and live runs of this release reproduced a route to the push. Whether
+that route is the one the reporter hit, and how their agents came to start in the worktree, are not
+established, so no fix depends on either.
+
+### Fixed
+
+- **State written from a task worktree split the store.** Scripts resolved their root as
+  `${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel)}`, and the workflow's `ENV` is prose at the top of a
+  prompt, so an agent can reach `acfw-store` with no env. At the root that is harmless. From a task worktree
+  it named the worktree as trunk: the snapshot reported it as `trunkRoot`, state moves landed in its tracked
+  `.backlog` copy and committed on `worktree/<slug>`, the root card stayed where it was, and
+  `apply-transition.sh` skipped its off-trunk guard because `ACFW_TRUNK_BRANCH` was gone too. Everything else
+  in the report followed: `clean-checkout.sh` exited 2 on the branch it was standing on, the token probe read
+  a root card that had stopped moving, and the scheduler planned from a fork-time copy of the board.
+  `acfw_trunk_root` now answers for every state script. A cwd in a task worktree resolves to the root that
+  owns it, and an explicit root naming a task worktree is refused with exit 8. A main checkout and a user's
+  linked worktree on its own branch stay valid trunks. `acfw-store info` reports `trunkRoot` and `trunkBranch`,
+  and `/go` and `/task` read those instead of raw git.
+- **The run never noticed.** The bootstrap now aborts as `trunk-root-is-task-worktree`, before the lock check
+  and `doctor --fix`. Each iteration compares the snapshot's root and branch with the ones the run started on
+  and aborts as `trunk-drift` before writing anything. A bootstrap doctor that said `ok=false` with no findings
+  (it refused or died) used to read as "nothing repo-level" and the run went ahead; it now stops as
+  `doctor-unavailable`.
+- **`doctor --fix` deleted committed work.** The reaper treated `blocked` and `rejected` slugs as dead, so a
+  clean worktree holding unlanded commits was force-removed and its branch `-D`'d. A task parked for a lost
+  token is told to re-run `/go`, and that run's bootstrap did it, with its output discarded. Both states now
+  count as live, in both batteries.
+- **A split branch could not land.** Its `.backlog` delta conflicted at cherry-pick, and only `.backlog` paths
+  conflicted, so the task went to a resolver forbidden to touch them. The integrator now builds the candidate
+  with the fork base's `.backlog`. A branch with no state delta gets a byte-identical candidate. A branch whose
+  only change was state is quarantined (`state-only-branch`): landing it would mark the task integrated with no
+  code.
+- **A recorded `verify` stalled a task for good, or passed one it should not have.** A ledgered `dirty`,
+  `impure` or no-commit result replayed `none` under an unchanged attempt key. And the stage agent writes the
+  ledger itself: the live run recorded a summary with none of the fields, over a tree it had reported dirty,
+  and that replayed as a pass. Only a complete record of a pass replays now, at zero agents; anything else is
+  observed again.
+- **`verify` now separates task state from code.** `commits` counts only commits touching something outside
+  `.backlog/` and `.acfwhip/`, so a branch of nothing but state moves cannot land an empty marker. In default mode
+  `impure` narrows to `.acfwhip/`, because the integrator leaves the `.backlog` part out. In override mode no
+  integrator runs and the branch itself is published, so a state delta parks the task for a person. A new check
+  refuses a branch a stage merged or reset onto trunk, which `.backlog` churn used to catch by accident.
+- **`in-progress` tasks timed out seconds after dispatch.** Found by the live run of this release.
+  `append_log_row` has inserted newest-first since 2.1.0, and the scanner and the doctor read `tail -1`, the
+  oldest row, so `ageHours` measured from a card's creation. Any card older than the timeout that came back
+  from a dispatch still `in-progress` went straight to `blocked` as `timeout >=8h`, was unblocked, dispatched,
+  and went round again. `files` store only; other stores read a metadata field.
+- **A session started in a task worktree dirtied it.** Also found by the live run. SessionStart syncs its
+  managed documents to relative paths, so it wrote an untracked `docs/` there. `verify` refused the tree and
+  the reviewer's `clean-checkout` swept the folder into the shared `refs/stash`. It now skips the sync there;
+  the root keeps those documents current. `acf-librarian` writes to its cwd the same way and is unchanged.
+- **The doctor did not read the run lock.** `run-lock-held` (under 30 minutes) and `run-lock-stale` are WARNs
+  naming the path, age, iteration and the `rm` remedy. Neither doctor removes the lock: an old one is already
+  inert, and a worker stage can outlast the window, so deleting it could only hurt a live run. New
+  `worktree-branch-has-state` (`files` store) WARNs on a branch carrying task state, and stays report-only
+  because a bootstrap `--fix` runs unattended with its output discarded.
+
+- **`/retro` worked from the worktree it was started in.** It ran `git rev-parse --show-toplevel`, so from a task
+  worktree `retro.md` landed there. It now takes the root from a new `acfw-store root`.
+
+### Added
+
+- **A run does not publish.** "acf-whip never pushes" held for the scripts and not for the agents they start,
+  and `/go`'s override section told the orchestrator to "follow" a project's PR instruction while the table
+  below it said it does not push. A new `PreToolUse` hook on Bash denies `git push` (and `subtree push`,
+  `lfs push`, `send-pack`), `gh pr create|merge|ready`, `gh api` writes to `pulls`, and `glab mr create|merge`.
+  It also reads through line continuations, heredocs fed to a shell and `$(...)`, and ignores words inside
+  single quotes, comments and heredoc bodies, so a commit message may name the command it describes. It covers
+  `gh pr edit|close|reopen|review|comment`, `gh release create|upload`, `gh repo create --push` and
+  `hub pull-request` too. It denies a subagent while the run lock is under 8 hours old or while its cwd is a
+  task worktree, and the main thread while the lock is under 30 minutes old. A person can always publish from their own terminal. An ordinary
+  command costs a string test and no interpreter, and any failure of its own fails open. It stops a model
+  following instructions and is not a sandbox: `make pr` and git aliases pass. Every worker prompt and the
+  `whippet` template also carry the rule. A project's PR instruction now only selects override mode.
+- **The turn that reads the report does not publish either.** A live run reproduced this: with integration
+  pinned to default and a project `CLAUDE.md` saying to push and open a PR after any work, every worker obeyed,
+  then the main thread read the finished report and ran `git push`. The lock was gone, so the hook had no run
+  to see. The `RunReport` now carries a `publishing` field with the rule, on finished and aborted runs alike,
+  and `/go`, `/task` and `/retro` say the same in their closing steps. This one is text only: no hook enforces it, because
+  a person asking in the conversation is allowed and a hook cannot tell the two apart.
+
+### Upgrading
+
+- In default mode a branch already split needs nothing done to it: the doctor names it, and the next `/go`
+  lands its code. In override mode `/go` parks the task in `blocked/`, because the branch is what you publish;
+  **Store split** in the recovery runbook has the one command that removes the state. `git worktree list` shows any worktree a
+  3.7.0 run nested inside another; those forked from the task branch, so inspect and remove them by hand.
+- A copy of `whippet.md` already installed is frozen and does not get the new line. The dispatch prompt carries
+  the rule.
+
 ## 3.7.0: whippet workers load role skills; the per-task architect is gone
 
 Most of a `/go` run's subagents did work one agent could do with the right context loaded. Each task

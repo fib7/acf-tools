@@ -34,10 +34,10 @@ keep the marketplace in sync. Outside contributors start at `CONTRIBUTING.md`.
 | **acf-nitro** | Cognitive | Parallel execution enforcer | 7 |
 | **acf-mission-control** | Functional | Status line HUD: context trend measured to the auto-compact point, self-priced cost, prompt-cache countdown, rate limits with a pace projection, PR, acf-whip run status, subagent rows; fits the terminal; options in /config; installs into personal settings only; self-upgrading | 9 |
 | **acf-librarian** | Functional | Convention enforcement; self-refreshing templates; report-only on cycle records | 14 |
-| **acf-whip** | Functional | The ACF cycle via `/whip`: plan records in docs/cycles/ with content-bound approval, /task --plan, per-deliverable coverage, /retro lessons, pluggable spec tools, and `/whip --auto`, which runs the loop until a judge agent finds the goal met. Underneath, the backlog engine: workflow-native and concurrency-safe, a shipped child harness per task run by the generic `whippet` worker with on-demand role skills, LP-CAS integration, pluggable task stores (files/beads/multica/linear), focus-driven bare /go, store-side snapshot narrowing with a verified relay, per-task integrity quarantine, tiered model routing, an offline contract suite for every backend | 195 |
+| **acf-whip** | Functional | The ACF cycle via `/whip`: plan records in docs/cycles/ with content-bound approval, /task --plan, per-deliverable coverage, /retro lessons, pluggable spec tools, and `/whip --auto`, which runs the loop until a judge agent finds the goal met. Underneath, the backlog engine: workflow-native and concurrency-safe, a shipped child harness per task run by the generic `whippet` worker with on-demand role skills, LP-CAS integration, pluggable task stores (files/beads/multica/linear), focus-driven bare /go, store-side snapshot narrowing with a verified relay, per-task integrity quarantine, tiered model routing, an offline contract suite for every backend | 201 |
 | **acf-advisor** | Functional | Consult another LLM (thinking-on) via OpenAI-compatible endpoint | 17 |
 
-**Total**: 255 plugin files + 19 project/docs files = 274 tracked files.
+**Total**: 261 plugin files + 19 project/docs files = 280 tracked files.
 
 **acf-mission-control** has priced sessions itself since **1.3.0**. Claude Code only knows rates for
 the models it ships, so a model behind a gateway (`nebius/zai-org/GLM-5.2`, `zai-org/GLM-5.2`)
@@ -366,6 +366,41 @@ wrong slug by the integrator and the scanner, so it never landed while the run r
 the resolve harness's probe required a `CHERRY_PICK_HEAD` that a `--no-commit` pick never creates, so
 every harness resolution was redone by the single-agent resolver.
 
+**3.7.1 fixes a field report on 3.7.0**: a store split between the root and a task worktree, a recovery
+loop, a local run that opened a real pull request, and a doctor that said `ok=true` over a leftover run
+lock. Scripts resolved their root from `${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel)}`, and `ENV` is
+prose in a prompt, so an agent with no env and a cwd in a task worktree wrote state into that worktree's
+tracked `.backlog` copy. `acfw_trunk_root` now answers for every state script, on one rule: cwd is a
+location, env is a claim. A cwd in a task worktree resolves to the owning root, and an explicit root naming
+one exits 8. The run aborts on `trunk-root-is-task-worktree` at bootstrap and `trunk-drift` per iteration.
+
+A `PreToolUse` hook (`hooks/handlers/publish-guard.sh`) denies `git push` and pull-request commands while a
+run is live, for subagents and the main thread alike; a person can always publish from their own terminal.
+It stops a model following instructions and is not a sandbox. A project's PR instruction selects override
+mode and is not an instruction to any agent.
+
+Tracing it found two more defects. The doctor's reaper treated `blocked` and `rejected` slugs as dead, so
+a bootstrap `--fix` deleted committed, unlanded branches, and a task parked for a lost token is told to run
+exactly that. A split branch could not land, because its `.backlog` delta conflicted and went to a resolver
+forbidden to touch it; the integrator now builds the candidate with the fork base's `.backlog`. Override mode
+has no integrator and publishes the branch itself, so there a state delta parks the task for a person. A recorded
+`verify` that refused no longer replays forever, and verify refuses a branch a stage merged or reset onto trunk.
+`/retro` takes its root from a new `acfw-store root`. **acf-librarian 1.3.3** writes nothing in a linked worktree,
+for the same reason SessionStart here does not.
+
+The release's live run found two more. `ageHours` read `tail -1` of a newest-first log, so a card older than
+the timeout was called stale seconds after dispatch (`in-progress` -> `blocked` -> `pending`, and round
+again). And SessionStart wrote an untracked `docs/` into a task worktree when a session started there, which
+`verify` refused and `clean-checkout` then stashed. That run also measured the cause above: with every agent
+started in a task worktree, 12 of 31 `acfw-store` calls carried no `ACFW_TRUNK_ROOT`.
+
+A live run also reproduced a route to the push: with integration pinned to default, every worker obeyed, then
+the main thread read the finished report, followed the project `CLAUDE.md` and ran `git push`. The lock was
+gone, so the hook saw no run. The `RunReport` now carries a `publishing` field and `/go`'s post-run step says
+the same in either mode. That one is text only, because a person asking in the conversation is allowed and a
+hook cannot tell the two apart. Whether this is the route the reporter hit, and how their agents came to start
+in the worktree, are not established, so no fix depends on either.
+
 See `acf-whip/CHANGELOG.md` for version history and `acf-whip/content/backlog/workflow.md` for the
 state-machine spec.
 
@@ -395,7 +430,7 @@ acf-tools/
 ├── acf-nitro/                       # Parallel enforcement (7 files)
 ├── acf-mission-control/             # Status HUD (9 files)
 ├── acf-librarian/                   # Convention enforcement (14 files)
-├── acf-whip/                        # The ACF cycle + workflow automation (195 files; skills/ + workflows/ + adapters/ + spec-tools/ + tests/)
+├── acf-whip/                        # The ACF cycle + workflow automation (201 files; skills/ + workflows/ + adapters/ + spec-tools/ + tests/)
 └── acf-advisor/                     # Second-opinion LLM client (17 files)
 ```
 
@@ -779,6 +814,6 @@ The plugins create documentation in the projects they are installed in:
 ---
 
 **Repository Version**: v1.0
-**Last Updated**: 2026-10-29
+**Last Updated**: 2026-11-04
 **Marketplace Plugins**: 7
-**Total Files**: 274 (tracked)
+**Total Files**: 280 (tracked)

@@ -67,7 +67,9 @@ caller cannot read it as "the board is fine".
 
 JSON results go to stdout (exactly one object), diagnostics to stderr. Two non-JSON line protocols are part of the contract where noted: `ok:`/`noop:`/`warn:` for transition, and `SEV|code|task|detail` + `SUMMARY|` for doctor.
 
-**Environment** (set by the dispatcher; adapters must also work when invoked directly, falling back to `git rev-parse --show-toplevel`):
+A snapshot that emits `trunkRoot` must give `ACFW_TRUNK_ROOT` verbatim: `/go` stops as `trunk-drift` when it names anywhere else.
+
+**Environment** (set by the dispatcher; adapters must also work when invoked directly, falling back to `git rev-parse --show-toplevel`). The dispatcher never hands an adapter a task worktree as the root: from a working directory in one it resolves the owning root, and an explicit `ACFW_TRUNK_ROOT` naming one stops with exit 8 before any adapter runs:
 
 | Var | Meaning |
 |---|---|

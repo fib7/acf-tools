@@ -1,4 +1,4 @@
-<!-- acf-whip-artifact: content/backlog/recovery-runbook.md v3.7.0 -->
+<!-- acf-whip-artifact: content/backlog/recovery-runbook.md v3.7.1 -->
 # Recovery Runbook
 
 Operator reference for an acf-whip backlog that will not run, or a `/go` run that stopped short.
@@ -101,7 +101,7 @@ Any transition rows written between the restored commit and now are lost. Re-ins
 | `rejection-count-out-of-range` | Clamps to `[0, 5]`. |
 | `block-count-out-of-range` | Clamps to `[0, 9]`. A value at the cap is valid: the task is parked for an operator. |
 | `dup-folder` | Deletes the copies whose folder disagrees with `Status:`. |
-| `orphaned-worktree` | Removes a `.worktree/<slug>` with no live task, and its branch. |
+| `orphaned-worktree` | Removes a clean `.worktree/<slug>` with no live task, and its branch. A `blocked` or `rejected` task is live: its branch holds work that has landed nowhere. |
 
 ---
 
@@ -113,6 +113,9 @@ Any transition rows written between the restored commit and now are lost. Re-ins
 | `accepted-branchless-unverified` | An accepted code task has no worktree branch **and** no ledger marker. Its deliverable may or may not be on trunk. | Check that the deliverable is on trunk, then clear the finding the way your backend allows (below). It gates nothing: the scheduler already treats a branchless accepted task as terminal. |
 | `dirty-trunk-root` | Tracked files are modified or staged at the shared root, outside `.backlog/` and `docs/cycles/`. A task worker may have escaped its worktree. | **Commit or stash them now.** An integration that changes one of those paths overwrites your copy. It then prints a WARN (also in `/go`'s report, under `integrationWarnings`) with a snapshot commit and a `Recover:` command, `git -C <root> diff --binary <observed> <snapshot> \| git -C <root> apply -3`, which re-applies only your edits on top of the landed content (a clash leaves conflict markers; the result is staged). `git show <snapshot>:<path>` shows one path as it was. `docs/cycles/` is not counted: plans are edited at the root by design, and no landing can overwrite them, because the integrator drops every task's `docs/cycles/` edits. |
 | `trunk-unpushed` | Local trunk is ahead of its remote. LP-CAS lands on the **local** trunk and never pushes, by design. | `git push` when ready. |
+| `run-lock-held` | Repo-scoped. The run lock was written inside the last 30 minutes: a `/go` is live, or one was stopped before it finished. A new `/go` refuses until it is older. | Nothing if a run is live. If that run is dead, `rm` the path it names. |
+| `run-lock-stale` | Repo-scoped. The run lock is past the 30-minute window, so a new `/go` starts over it. A worker stage can outlast the window. | Nothing, or `rm` it once nothing is running. The doctor never removes it. |
+| `worktree-branch-has-state` | `.backlog/` or `.acfwhip/` changed on `worktree/<slug>` since its fork base: task state was written from inside that worktree. | See **Store split** below. |
 | `duplicate-id` | One `ID` appears in two task files. Each runs on its own slug and ledger key, so there is no integration collision. | De-dup the id. |
 | `stale-in-progress` | Dispatched longer ago than the timeout. | Nothing. `/go` recovers it (see below). |
 | `lingering-in-review` | Stuck in `in-review/`; the reviewer never terminated it. | Re-run `/go`; it is re-reviewed. |
@@ -130,7 +133,7 @@ The integrator changes **only git**: the trunk ref and a disposable integration 
 | Exit | Verdict | What it means | Operator action |
 |------|---------|---------------|-----------------|
 | 0 | `integrated` / `already-integrated` | Change + ledger marker are on trunk (or an idempotent skip). | None. |
-| 3 | `quarantine` | Candidate is malformed (not single-parent) or poison (writes the ledger namespace). | The task is parked, alone. Inspect `refs/acfw/patch/<key>`. Other tasks are unaffected. |
+| 3 | `quarantine` | Candidate is malformed (not single-parent), poison (writes the ledger namespace), or `state-only-branch` (the branch changes only `.backlog/`, so there is no code to land). | The task is parked, alone. Inspect `refs/acfw/patch/<key>`. Other tasks are unaffected. |
 | 4 | `no-candidate` | No `refs/acfw/patch/<key>`: a historical task already on trunk. | None; terminal skip, never retried. |
 | 6 | `quality-fault` | The union gate failed on the candidate tree. A real quality reject. | `/go` moves the task `accepted → rejected` and increments Rejection Count. Fix the code. |
 | 7 | `resolver-needed` | Cherry-pick conflict; the worktree is left mid-pick for a resolver. | `/go` dispatches the resolver automatically, then resumes with `--post-resolver`. |
@@ -177,6 +180,28 @@ On a non-files task store (`ACFW_STORE` set in `.acfwhip/config`) the lock lives
 `.acfwhip/run/acfw-run.json` instead, with the same 30-minute window and the same `rm` override.
 `bash "$CLAUDE_PLUGIN_ROOT/skills/lib/bin/acfw-store" info` prints the active path (the `runLock`
 field).
+
+`/whip-doctor` names a leftover lock (`run-lock-held`, `run-lock-stale`) with its age and the iteration
+it was at. It does not remove one.
+
+---
+
+## Store split
+
+**Symptoms**: a task's card stops moving at the root while `.worktree/<slug>/.backlog/` holds a different state; `task:` commits on `worktree/<slug>`; a run stopped as `trunk-drift` or `trunk-root-is-task-worktree`; the doctor's `worktree-branch-has-state`.
+
+**Cause**: task state was read or written with a task worktree as the root. A worktree carries a tracked copy of `.backlog/` from the moment it forked, and that copy is never the task store. Since 3.7.1 a working directory in a task worktree resolves to the root that owns it, and an explicit `ACFW_TRUNK_ROOT` naming one is refused with exit 8.
+
+**Recovery**:
+
+| Step | Do |
+|------|----|
+| 1 | Make sure no run is live, then `rm` the lock the doctor names, if any. |
+| 2 | Trust the root card. The copy in the worktree is not a record of anything. Move the root card with `/whip-move` if it should be elsewhere. |
+| 3 | `git worktree list`. A worktree nested inside another task's directory forked from that task's branch, not trunk: inspect it, salvage its commits, remove it by hand. |
+| 4 | **Default mode**: re-run `/go`. `verify` re-observes the branch and the integrator leaves the `.backlog` part out of the candidate, so nothing on the branch needs rewriting. |
+| 5 | **Override mode**: the branch is what you publish, so `/go` parks the task in `blocked/` until the state is gone. Run `git -C .worktree/<slug> checkout --no-overlay refs/acfw/forkbase/<slug> -- .backlog`, commit that, `/whip-move <task> pending`, then re-run `/go`. |
+| 6 | A task quarantined as `state-only-branch` has no code on its branch. `/whip-move <task> pending` to run it again. |
 
 ---
 
