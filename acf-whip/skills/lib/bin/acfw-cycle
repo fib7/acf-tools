@@ -96,6 +96,9 @@ if [ "$VERB" = "lessons" ]; then
 fi
 
 . "$LIB_DIR/acfw-git.sh"
+# Every verb below works on the task store and the cycle records, so it needs the real root. `lessons`
+# above answered from the raw cwd on purpose: it reads one tracked folder and must load no store library.
+REPO_ROOT=$(acfw_trunk_root) || exit 8
 STORE_BIN="$SCRIPT_DIR/acfw-store"
 SPEC_BIN="$SCRIPT_DIR/acfw-spec"
 PLUGIN_ROOT=$(acfw_plugin_root)

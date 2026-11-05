@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -z "$SNAP_MODE" ] || [ "$SNAP_MODE" = "override" ] || SNAP_MODE=default
-REPO_ROOT="${REPO_ARG:-${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null)}}"
+REPO_ROOT=$(acfw_trunk_root "${REPO_ARG:-}") || exit 8
 [ -n "$REPO_ROOT" ] || { echo "FATAL: repo root unknown" >&2; exit 2; }
 
 # ---- git facts (mirrors scan-backlog.sh) ----

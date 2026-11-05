@@ -31,6 +31,7 @@
 #   3  worktree exists but on the wrong branch (manual intervention)
 #   5  trunk branch not resolvable (detached HEAD)
 #   6  the durable clean-checkout token could not be written to a non-files task store (retry)
+#   8  ACFW_TRUNK_ROOT names a task worktree, not a trunk (see acfw_trunk_root); no retry can help
 #  99  lock contention persisted past backoff, or a store adapter answered "could not determine"
 #      (adapters/CONTRACT.md's transient code) — transient either way; retry next iteration
 
@@ -72,7 +73,7 @@ if [ -z "$SLUG" ]; then
 fi
 
 # ---- Step 2: Derive paths and resolve trunk ----
-REPO_ROOT="${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel)}"
+REPO_ROOT=$(acfw_trunk_root) || exit 8
 TRUNK_BRANCH="${ACFW_TRUNK_BRANCH:-$(git -C "$REPO_ROOT" symbolic-ref --short HEAD 2>/dev/null)}"
 acfw_load_namespace "$REPO_ROOT"   # sets ACFW_WORKTREE_DIR / ACFW_BRANCH_PREFIX
 WORKTREE_PATH="$REPO_ROOT/$ACFW_WORKTREE_DIR/$SLUG"

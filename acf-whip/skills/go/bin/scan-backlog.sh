@@ -21,7 +21,7 @@
 #                    `override`, EVERY accepted is terminal (integration is skipped) so there are
 #                    NO candidates and all accepted dep targets go to satisfiedDeps. Mirrors the
 #                    JS isTerminal exactly so the digest split matches the run mode.
-#     REPO_ROOT      defaults to $ACFW_TRUNK_ROOT or `git rev-parse --show-toplevel`.
+#     REPO_ROOT      defaults to $ACFW_TRUNK_ROOT, then the root that owns the cwd (acfw_trunk_root).
 #
 # Stdout: EXACTLY ONE JSON object (the BacklogSnapshot). Nothing else on stdout.
 # Stderr: diagnostics only (none on success).
@@ -65,7 +65,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$MODE_ARG" = "override" ] || MODE_ARG=default
-REPO_ROOT="${1:-${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel)}}"
+REPO_ROOT=$(acfw_trunk_root "${1:-}") || exit 8
 BL="$REPO_ROOT/.backlog"
 
 # ---- store guard -------------------------------------------------------------------------------
@@ -151,7 +151,9 @@ emit_task_full() {
   codeMut=true; { [ -z "$slug" ] || [ "$slug" = "none" ]; } && codeMut=false
   hasWtBranch=false
   if [ -n "$slug" ] && [ "$slug" != "none" ] && printf '%s\n' "$EXISTING_WT_SLUGS" | grep -qxF "$slug"; then hasWtBranch=true; fi
-  last=$(grep -oE '\| [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \|' "$f" | tail -1 | tr -d '|' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  # sort first: append_log_row inserts newest-first, so the file's last row is its OLDEST. These stamps
+  # sort as text, which also reads a hand-kept oldest-first log right.
+  last=$(grep -oE '\| [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \|' "$f" | sort | tail -1 | tr -d '|' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
   age=-1; lastTs=""
   if [ -n "$last" ]; then
     lastTs="$last"

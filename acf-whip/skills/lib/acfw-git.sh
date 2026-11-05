@@ -255,6 +255,114 @@ acfw_load_namespace() { # <repo-root>
 }
 
 # ============================================================================
+# The trunk root (3.7.1). Every script that touches task state resolves its root here.
+#
+# The rule: cwd is a location, env is a claim.
+#   * No env, and the cwd is in a task worktree: the answer is the root that owns it. That worktree holds
+#     a tracked copy of .backlog/ from the moment it forked, so reading or writing "the store" there
+#     splits the board: the card at the root stops moving while the copy cycles, every state move commits
+#     on worktree/<slug>, and clean-checkout looks for a branch it is standing on. The workflow's ENV is
+#     prose at the top of a prompt and shell state does not survive between Bash calls, so an agent can
+#     arrive here with no env at all. At the root that was harmless, which is why it went unseen.
+#   * An explicit root naming a task worktree is refused. The caller has already built absolute paths
+#     from it (the task file, the run lock), so quietly answering with a different root would split the
+#     store a different way.
+# A user's own linked worktree on its own branch remains a valid trunk, and so does a main checkout
+# whatever its branch is called.
+# ============================================================================
+
+# acfw_task_worktree_owner <dir> — is <dir> a task worktree, and whose?
+#   rc 0, owner on stdout: yes. A linked worktree under <entry>/<ACFW_WORKTREE_DIR>/, on <prefix>/* or
+#                          detached (the integrator's _integrate/<key> is detached).
+#   rc 1: no. A valid trunk. A main checkout costs one file test and no git call.
+#   rc 2: on the <prefix>/* namespace, but under no worktree's task directory. It owns no root anyone
+#         could name, so the caller refuses it.
+# Config is READ, never sourced: acfw_load_namespace sources it, which overwrites what the caller
+# inherited, and this runs before callers have read their env. Each candidate root is asked for its own
+# namespace, because the config may be local to the root and absent from a worktree.
+_acfw_namespace_value() { # <root> <KEY>: the config value as a sourcing shell would read it
+  local v
+  v=$(acfw_config_get "$1" "$2")
+  # acfw_load_namespace sources the config, so a trailing comment is legal there. acfw_config_get keeps
+  # it, and a prefix of "task # ours" matches no branch: a task worktree would pass as a valid trunk.
+  v=${v%%[[:space:]]#*}
+  while [ "$v" != "${v%[[:space:]]}" ]; do v=${v%[[:space:]]}; done   # the pattern above takes one space only
+  v=${v#\"}; v=${v%\"}; v=${v#\'}; v=${v%\'}
+  printf '%s' "$v"
+}
+
+acfw_task_worktree_owner() { # <dir>
+  local dir="$1" branch phys list line entry ephys prefix wtdir on_ns=0
+  [ -f "$dir/.git" ] || return 1
+  phys=$(cd "$dir" 2>/dev/null && pwd -P) || return 1
+  branch=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null || true)
+  list=$(git -C "$dir" worktree list --porcelain 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    case "$line" in "worktree "*) ;; *) continue ;; esac
+    entry=${line#worktree }           # the REST of the line: a path may contain spaces
+    [ -e "$entry/.git" ] || continue  # a bare repository's own entry
+    ephys=$(cd "$entry" 2>/dev/null && pwd -P) || continue
+    [ "$ephys" != "$phys" ] || continue
+    prefix=$(_acfw_namespace_value "$entry" ACFW_BRANCH_PREFIX); prefix=${prefix:-${ACFW_BRANCH_PREFIX:-worktree}}; prefix=${prefix%/}
+    wtdir=$(_acfw_namespace_value "$entry" ACFW_WORKTREE_DIR); wtdir=${wtdir:-${ACFW_WORKTREE_DIR:-.worktree}}; wtdir=${wtdir#./}; wtdir=${wtdir%/}
+    case "$branch" in
+      "$prefix"/*) on_ns=1 ;;
+      "") ;;
+      *) continue ;;                  # a user's branch, wherever they parked it
+    esac
+    case "$phys/" in
+      "$ephys/$wtdir/"*) printf '%s\n' "$entry"; return 0 ;;
+    esac
+  done <<EOF
+$list
+EOF
+  [ "$on_ns" = 1 ] && return 2
+  return 1
+}
+
+# acfw_trunk_root [explicit-root] — print the trunk root. Precedence: the argument, then
+# $ACFW_TRUNK_ROOT, then the cwd. A claim comes back exactly as spelled (callers build paths from it and
+# a symlink spelling is legitimate); only the comparison is physical.
+#   rc 0: printed the root, or printed nothing outside a repository (each caller words that itself)
+#   rc 8: refused, on stderr. `$(...)` cannot exit its parent and scripts run without `set -e`, so every
+#         call site reads: REPO_ROOT=$(acfw_trunk_root) || exit 8. 8 is the store contract's "policy
+#         refusal", and it means nothing else to clean-checkout, where 2 means "defer".
+acfw_trunk_root() { # [explicit-root]
+  local claim="${1:-${ACFW_TRUNK_ROOT:-}}" top owner rc n=0
+  if [ -n "$claim" ]; then
+    owner=$(acfw_task_worktree_owner "$claim"); rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "FATAL: the trunk root was given as $claim, which is a task worktree of $owner." >&2
+      echo "       Its .backlog/ is a fork-time copy: writing there splits the task store. Use $owner." >&2
+      return 8
+    elif [ "$rc" -eq 2 ]; then
+      echo "FATAL: the trunk root was given as $claim, which is checked out on acf-whip's task-branch namespace ($(git -C "$claim" symbolic-ref --short -q HEAD 2>/dev/null)) outside any task directory." >&2
+      echo "       Run from the checkout that holds the real task store, or use another branch here." >&2
+      return 8
+    fi
+    printf '%s\n' "$claim"; return 0
+  fi
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+  [ -n "$top" ] || return 0
+  # A run from a task worktree could nest another worktree inside it, so an owner can itself be a task
+  # worktree. Bounded: a registry that somehow cycled must not hang a status line or a hook.
+  while [ "$n" -lt 8 ]; do
+    n=$((n + 1))
+    owner=$(acfw_task_worktree_owner "$top"); rc=$?
+    case "$rc" in
+      0) top="$owner" ;;
+      2)
+        echo "FATAL: $top is checked out on acf-whip's task-branch namespace ($(git -C "$top" symbolic-ref --short -q HEAD 2>/dev/null)) outside any task directory, so no trunk root can be named from here." >&2
+        echo "       Run from the checkout that holds the real task store, or use another branch here." >&2
+        return 8 ;;
+      *) printf '%s\n' "$top"; return 0 ;;
+    esac
+  done
+  echo "FATAL: could not resolve a trunk root from $PWD: the worktree registry nests too deep." >&2
+  return 8
+}
+
+# ============================================================================
 # LP-CAS (3.0.0): Ledger-In-Tree Compare-And-Swap integration primitives.
 #
 # Integration truth is a fact about git, never a markdown field:

@@ -14,7 +14,8 @@
 #     with the generic battery (acfw-doctor-generic.sh) into one report
 #
 # Usage: acfw-store <subcommand> [args...]
-#   info           dispatcher-implemented: {"store","configFile","adapter","runLock","integrationMode",...}
+#   info           dispatcher-implemented: {"trunkRoot","trunkBranch","store","configFile","adapter","runLock",...}
+#   root           dispatcher-implemented: the trunk root, one line (a skill's `cd` target)
 #   anything else  forwarded to the adapter (see adapters/CONTRACT.md)
 #
 # Backend resolution:  ACFW_STORE env > ACFW_STORE key in config > "files"
@@ -29,12 +30,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$LIB_DIR/acfw-git.sh"
 
-REPO_ROOT="${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null)}"
+REPO_ROOT=$(acfw_trunk_root) || exit 8
 [ -n "$REPO_ROOT" ] || { echo "FATAL: not inside a git repo and ACFW_TRUNK_ROOT unset" >&2; exit 2; }
 
 SUB="${1:-}"
 [ -n "$SUB" ] || { echo "FATAL: usage: acfw-store <subcommand> [args]" >&2; exit 2; }
 shift
+
+# Before the store resolves: it needs no backend, and a bad pin must not stop a skill finding the root.
+if [ "$SUB" = "root" ]; then
+  printf '%s\n' "$REPO_ROOT"
+  exit 0
+fi
 
 STORE=$(acfw_resolve_store "$REPO_ROOT")
 CFG=$(acfw_resolve_config_file "$REPO_ROOT" || true)
@@ -68,8 +75,11 @@ if [ "$SUB" = "info" ]; then
   M_REST=${MODELS#*"$(printf '\t')"}
   M_JUDGE=${M_REST%%"$(printf '\t')"*}
   M_AUTHOR=${M_REST#*"$(printf '\t')"}
-  printf '{"store":"%s","configFile":"%s","adapter":"%s","runLock":"%s","integrationMode":"%s","bareGo":"%s","focusFile":"%s","focusCount":%s,"models":{"shell":"%s","judge":"%s","author":"%s"},"efforts":{"shell":"%s"},"gateCmd":"%s","contractVersion":%s}\n' \
-    "$(jesc "$STORE")" "$(jesc "$CFG")" "$(jesc "$ADAPTER")" "$(jesc "$RUN_LOCK")" "$(jesc "$MODE")" \
+  # 3.7.1: what /go and /task run on. Named here so a session whose cwd has drifted into a task worktree
+  # still starts on the real root and the branch actually checked out there. Empty branch = detached.
+  TRUNK_BRANCH_V=$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD 2>/dev/null || true)
+  printf '{"trunkRoot":"%s","trunkBranch":"%s","store":"%s","configFile":"%s","adapter":"%s","runLock":"%s","integrationMode":"%s","bareGo":"%s","focusFile":"%s","focusCount":%s,"models":{"shell":"%s","judge":"%s","author":"%s"},"efforts":{"shell":"%s"},"gateCmd":"%s","contractVersion":%s}\n' \
+    "$(jesc "$REPO_ROOT")" "$(jesc "$TRUNK_BRANCH_V")" "$(jesc "$STORE")" "$(jesc "$CFG")" "$(jesc "$ADAPTER")" "$(jesc "$RUN_LOCK")" "$(jesc "$MODE")" \
     "$(jesc "$BARE_GO")" "$(jesc "$FOCUS_FILE")" "${FOCUS_COUNT:-0}" \
     "$(jesc "$M_SHELL")" "$(jesc "$M_JUDGE")" "$(jesc "$M_AUTHOR")" "$(jesc "$EFFORT_SHELL")" "$(jesc "$GATE_CMD_V")" "$ACFW_CONTRACT_VERSION"
   exit 0

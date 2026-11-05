@@ -178,6 +178,36 @@ acfw_run_lock_path() { # <repo-root> [store]
   fi
 }
 
+# The window in which a run lock counts as a live run. whip-go's LOCK_FRESH_MIN is the same number
+# (a workflow script cannot source this; phase25-recovery pins the two together).
+ACFW_RUN_LOCK_FRESH_MIN=30
+
+# acfw_run_lock_finding <repo-root> [store] — print one "code|detail" line about the run lock, or
+# nothing when there is none. Both doctors report it and neither removes it. A lock past the window is
+# already inert to every reader, and a worker stage can outlast that window, so deleting one can only
+# ever hurt a run that is still alive. Freshness is decided by the same find the /go bootstrap runs.
+acfw_run_lock_finding() { # <repo-root> [store]
+  local lock ts now age iter
+  lock=$(acfw_run_lock_path "${1:-}" "${2:-}")
+  [ -f "$lock" ] || return 0
+  ts=$(stat -c %Y "$lock" 2>/dev/null) || ts=$(stat -f %m "$lock" 2>/dev/null) || ts=""
+  now=$(date -u +%s)
+  case "$ts" in
+    ''|*[!0-9]*) age="an unknown time" ;;
+    *) age=$(( (now - ts) / 60 ))
+       if [ "$age" -ge 120 ]; then age="$(( age / 60 ))h"; else age="${age}m"; fi ;;
+  esac
+  iter=$(sed -n 's/.*"iteration":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$lock" 2>/dev/null | head -1)
+  iter="iteration ${iter:-unknown}"
+  if [ -n "$(find "$(dirname "$lock")" -maxdepth 1 -name "$(basename "$lock")" -mmin -"$ACFW_RUN_LOCK_FRESH_MIN" 2>/dev/null)" ]; then
+    printf 'run-lock-held|%s was written %s ago (%s). A /go is live here, or one was stopped before it finished. A new /go refuses until this is %s minutes old. If that run is dead: rm %s\n' \
+      "$lock" "$age" "$iter" "$ACFW_RUN_LOCK_FRESH_MIN" "$lock"
+  else
+    printf 'run-lock-stale|%s was last written %s ago (%s), outside the %s-minute window, so a new /go will start over it. A worker stage can outlast that window. If nothing is running: rm %s\n' \
+      "$lock" "$age" "$iter" "$ACFW_RUN_LOCK_FRESH_MIN" "$lock"
+  fi
+}
+
 # acfw_plugin_root — print the acf-whip plugin root (parent of skills/), derived from
 # this lib's own location so it works from any checkout or plugin-cache path.
 acfw_plugin_root() {

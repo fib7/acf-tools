@@ -37,7 +37,8 @@
 #
 # Exit codes: 0 success or no-op; 2 bad args / file not found; 3 invoked off-trunk (would
 # poison a code-only branch); 4 the task document is collapsed (no ID/Status) — nothing was
-# moved, staged or committed; 99 lock contention.
+# moved, staged or committed; 8 the root given is a task worktree (acfw_trunk_root); 99 lock
+# contention.
 
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -112,7 +113,7 @@ if [ -z "$TASK_FILE" ] || [ -z "$TO_STATE" ]; then
   exit 2
 fi
 
-REPO_ROOT="${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel)}"
+REPO_ROOT=$(acfw_trunk_root) || exit 8
 
 # Invariant: .backlog/ state lives on TRUNK ONLY. This writer must run at the trunk root on the
 # trunk branch — never inside a worktree/<slug> checkout — or a task-transition commit would land on

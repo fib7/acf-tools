@@ -73,7 +73,7 @@ if [ -z "$TASK" ] || [ -z "$TO_STATE" ]; then
 fi
 case " $VALID_STATES " in *" $TO_STATE "*) : ;; *) echo "FATAL: invalid TO_STATE '$TO_STATE' (one of: $VALID_STATES)" >&2; exit 2 ;; esac
 
-REPO_ROOT="${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel)}"
+REPO_ROOT=$(acfw_trunk_root) || exit 8
 
 # Non-files task store (3.1.0): route the same operator surface through the acfw-store dispatcher.
 # The files path below stays exactly as it always was (direct file resolution + apply-transition).

@@ -36,7 +36,7 @@ LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$LIB_DIR/acfw-git.sh"
 
 VERB="${1:-}"; [ $# -gt 0 ] && shift
-REPO_ROOT="${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null)}"
+REPO_ROOT=$(acfw_trunk_root) || exit 8
 [ -n "$REPO_ROOT" ] || { echo "FATAL: not inside a git repository (and ACFW_TRUNK_ROOT is unset)" >&2; exit 2; }
 CYCLE_BIN="${ACFW_AUTOPILOT_CYCLE_BIN:-$SCRIPT_DIR/acfw-cycle}"
 FOCUS_BIN="$SCRIPT_DIR/acfw-focus"

@@ -29,7 +29,7 @@ SCAN="$PLUGIN_ROOT/skills/go/bin/scan-backlog.sh"
 APPLY="$PLUGIN_ROOT/skills/go/bin/apply-transition.sh"
 DOCTOR="$PLUGIN_ROOT/skills/whip-doctor/bin/doctor.sh"
 
-REPO_ROOT="${ACFW_TRUNK_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null)}"
+REPO_ROOT=$(acfw_trunk_root) || exit 8
 [ -n "$REPO_ROOT" ] || { echo "FATAL: not inside a git repo and ACFW_TRUNK_ROOT unset" >&2; exit 2; }
 BL="$REPO_ROOT/.backlog"
 
