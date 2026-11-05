@@ -248,25 +248,50 @@ phase('Verify')
 const VER = { type: 'object', additionalProperties: false,
   required: ['commits', 'dirty', 'headSha', 'impure'],
   properties: { commits: { type: 'integer' }, dirty: { type: 'integer' }, headSha: { type: 'string' },
-    impure: { type: 'integer', description: 'count of .backlog/ or .acfwhip/ paths in the candidate diff' } } }
+    impure: { type: 'integer', description: 'count of task-state paths this run must not publish, in the candidate diff' },
+    trunkInBranch: { type: 'integer', description: '1 when the branch holds trunk commits past its fork base, else 0' } } }
+const TRUNK = A.trunkBranch || ''
+if (TRUNK) VER.required.push('trunkInBranch')
+// Default mode: the integrator builds the candidate without .backlog/, so a state delta costs nothing.
+// Override mode: no integrator runs and this branch is what the operator publishes, so it stays impure.
+const OVERRIDE = A.mode === 'override'
+const IMPURE_RE = OVERRIDE ? '^\\.backlog/|^\\.acfwhip/' : '^\\.acfwhip/'
 if (want === 'completed') {
+  // Only a complete record of a pass replays, at zero agents like every other completed stage. A recorded
+  // refusal describes a tree that may have changed, and its `none` neither rolls the attempt key nor falls
+  // back, so replaying it stalled the task for good. The stage agent writes the ledger itself, and a live
+  // run recorded a summary with none of these fields over a dirty tree, so anything else is re-observed.
+  const rv = results.verify
+  if (rv && !(rv.dirty === 0 && rv.commits >= 1 && rv.impure === 0 && !(rv.trunkInBranch > 0))) delete results.verify
   const v = await runStage({ key: 'verify', mutates: true, schema: VER, model: SHELL, prompt: `
 In ${sq(WT)}: commit any remaining CODE to ${sq(BRANCH)} (never .backlog/, never .acfwhip/), then report
-  git -C ${sq(WT)} log --oneline ${sq(FORKBASE)}..HEAD | wc -l                            -> commits
+  git -C ${sq(WT)} log --oneline ${sq(FORKBASE)}..HEAD -- . ':(exclude).backlog' ':(exclude).acfwhip' | wc -l  -> commits
   git -C ${sq(WT)} status --porcelain | wc -l                                             -> dirty
   git -C ${sq(WT)} rev-parse HEAD                                                          -> headSha
-  git -C ${sq(WT)} diff --name-only ${sq(FORKBASE)}..HEAD | grep -cE '^\\.backlog/|^\\.acfwhip/'  -> impure` })
+  git -C ${sq(WT)} diff --name-only ${sq(FORKBASE)}..HEAD | grep -cE '${IMPURE_RE}'  -> impure${TRUNK ? `
+  git -C ${sq(WT)} merge-base --is-ancestor "$(git -C ${sq(WT)} merge-base HEAD ${sq(TRUNK)})" ${sq(FORKBASE)} && echo 0 || echo 1  -> trunkInBranch` : ''}` })
   if (v.__failed) return finish('none', 'n/a', 'could not verify the worktree — retrying next iteration', 'mechanism')
   // An uncommitted tree is stashed away by the REVIEWER's own clean-checkout, and the task is then
   // rejected for having no implementation. Never report completed on a dirty tree.
   if (v.dirty > 0) return finish('none', 'n/a', `${v.dirty} uncommitted path(s) on ${BRANCH} — not reporting completed`, 'mechanism')
   // An empty candidate still LANDS: the co-committed marker makes the integration commit non-empty, so
   // the integrator's empty-commit guard never fires and the task is marked integrated with ZERO code on
-  // trunk. The marker is the sole oracle, so that state is unrecoverable.
+  // trunk. The marker is the sole oracle, so that state is unrecoverable. Only commits that touch
+  // something outside .backlog/ and .acfwhip/ count, or a branch of nothing but state moves would pass.
   if (v.commits < 1) return finish('none', 'n/a', `no commit on ${BRANCH} — an empty candidate would mark this integrated with zero code`, 'mechanism')
+  // A branch that merged or was reset onto trunk: commits counts trunk's own commits as this task's, so
+  // the task would report completed with none of its own code, and a marker could land for it. No legitimate
+  // branch ever holds trunk past its fork base: LP-CAS never rebases one, and the integrator cherry-picks.
+  if (v.trunkInBranch > 0) return finish('none', 'n/a', `${BRANCH} holds trunk commits past its fork base — a stage merged or reset trunk, so this is not the task's change`, 'mechanism')
   // Trunk content in the tip tree puts .acfwhip/integrated/** into the candidate diff -> the integrator
   // quarantines it as a poison ledger write and the task is parked permanently.
-  if (v.impure > 0) return finish('none', 'n/a', `candidate diff touches ${v.impure} .backlog//.acfwhip/ path(s) — did a stage merge or reset trunk?`, 'mechanism')
+  // Override mode: only a person can clean a branch they are about to publish, so this parks for them
+  // (the block cap ends it, and the report lists it in needsOperator) rather than retrying as transient.
+  if (v.impure > 0 && OVERRIDE) {
+    blockedReason = 'environment'
+    return finish('blocked', 'n/a', `${BRANCH} carries ${v.impure} .backlog//.acfwhip/ path(s), and override mode publishes this branch as it is — remove them: see Store split in the recovery runbook`, 'mechanism')
+  }
+  if (v.impure > 0) return finish('none', 'n/a', `candidate diff touches ${v.impure} .acfwhip/ path(s) — did a stage merge or reset trunk?`, 'mechanism')
   return finish('completed', v.headSha, finalNote || 'implemented', 'quality')
 }
 return finish(want, 'n/a', finalNote, 'quality')

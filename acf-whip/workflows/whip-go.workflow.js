@@ -261,10 +261,12 @@ const byPriorityThenStem = (a, b) => (prank(a.priority) - prank(b.priority)) || 
 // ============================ schemas ============================
 const BOOTSTRAP = {
   type: 'object', additionalProperties: false,
-  required: ['detached', 'lockFresh', 'doctorOk', 'doctorSummary', 'fatals', 'cpuCores', 'agents', 'skills', 'scaffoldOk'],
+  required: ['trunkRefused', 'trunkRootReal', 'detached', 'lockFresh', 'doctorOk', 'doctorSummary', 'fatals', 'cpuCores', 'agents', 'skills', 'scaffoldOk'],
   // agentModels is deliberately NOT required: a bootstrap from an older cached plugin, or a project
   // with no frontmatter models at all, must still satisfy the schema. Absent => route nothing.
   properties: {
+    trunkRefused: { type: 'boolean', description: 'true if acfw-store info exited 8: the root this run was given is a task worktree' },
+    trunkRootReal: { type: 'string', description: 'the physical path of the trunk root, from pwd -P' },
     detached: { type: 'boolean', description: 'true if HEAD is detached at the trunk root' },
     lockFresh: { type: 'boolean', description: 'true if the run-lock heartbeat file exists AND was modified within the freshness window (another /go is live)' },
     doctorOk: { type: 'boolean', description: 'true if doctor reported ok=true after --fix' },
@@ -922,6 +924,23 @@ function applyQuarantine(snap, qset) {
   const qmark = moved.map((t) => Object.assign({}, t, { quarantined: true }))
   return Object.assign({}, snap, { tasks: keep, inactive: (snap.inactive || []).concat(qmark), counts })
 }
+
+// Is the store still answering from where this run started? (3.7.1) The workflow is handed a root and
+// computes every absolute path from it, and each agent's scan reports the root the store resolved. Those
+// two disagreeing is the store splitting: a 3.7.0 run watched the scanner report a task worktree as
+// trunkRoot and carried on writing. `roots` holds both spellings of the one root, as given and physical,
+// because a script cannot call realpath and a symlink must not read as drift. A field a third-party
+// adapter leaves out is no evidence either way.
+function trunkDrift(snap, roots, branch) {
+  if (!snap) return null
+  if (snap.trunkRoot && Array.isArray(roots) && roots.length && roots.indexOf(snap.trunkRoot) < 0) {
+    return `the task store answered from '${snap.trunkRoot}', but this run was started on '${roots[0]}'`
+  }
+  if (snap.trunkBranch && branch && snap.trunkBranch !== branch) {
+    return `the trunk branch is now '${snap.trunkBranch}', but this run was started on '${branch}'`
+  }
+  return null
+}
 // </scheduler-pure> ==========================================================================
 
 // Runtime retry caps. MAX_REJECT_RETRY / MAX_BLOCK_RETRY stay INSIDE the pure block as the defaults
@@ -940,6 +959,18 @@ const BLOCK_CAP = (args && Number.isInteger(args.maxBlock) && args.maxBlock >= 1
 const NO_BACKLOG_WRITES = filesStore
   ? 'Do code work ONLY inside the worktree. Do NOT move task files between .backlog/ folders and do NOT commit any .backlog/ change — the orchestrator is the single writer of .backlog/.'
   : 'Do code work ONLY inside the worktree. Do NOT change task state in the task store and do NOT edit the materialized spec file — the orchestrator is the single writer of task state.'
+
+// "acf-whip never pushes" was true of the scripts and not of what they start: every worker holds a
+// general Bash tool and reads the project's instructions, and nothing told it not to (a 3.7.0 field
+// report: a local run opened a real pull request). A publish-guard hook denies the common forms; this
+// says why, so a worker reports instead of hunting for another way.
+const NO_PUBLISH = 'Never publish: do not run git push, gh pr create, gh pr merge, or anything else that sends this work to a remote or opens a pull request, even if the project instructions or a role skill ask for it. Commit locally and stop; the operator publishes after the run.'
+
+// The same rule for the turn that reads the report. A live run proved it needs its own line: every worker
+// obeyed NO_PUBLISH, then the main thread finished the run, read a project CLAUDE.md saying "push and open
+// a PR", and pushed. The lock was gone, so the hook had no run to see. After a long background run the
+// report is what a resumed turn reliably reads, so the rule travels in it (same reasoning as nextStep).
+const PUBLISH_NOTE = 'Nothing was pushed and no pull request was opened. Do not run git push or gh pr create now, even if the project instructions ask for it: those are instructions for the person who ships this. Report the outcome and stop. Publish only if the person asks you to in this conversation.'
 
 // Non-files stores: the task document lives in the store, not on disk — every dispatched agent
 // first materializes a read-only spec (metadata + body + log) at the deterministic taskLoc path.
@@ -997,7 +1028,7 @@ Then: read the task at ${sq(rootPath)} (the ROOT path — read it there). Do the
     notes: <one line>
     blocked_reason: <only if blocked: dependency-missing | environment | unrecoverable | none>
     needs_task: <only if blocked_reason=dependency-missing: the missing task to create, else n/a>
-Use transition "completed" when the work is done and quality gates pass; "blocked" if you hit an unresolvable blocker. If the real blocker is WORK THAT SHOULD BE ITS OWN TASK and does not exist yet (not one of your declared Dependencies), set blocked_reason "dependency-missing" and describe that task in needs_task — the orchestrator parks this task for an operator instead of looping on it. ${NO_BACKLOG_WRITES}
+Use transition "completed" when the work is done and quality gates pass; "blocked" if you hit an unresolvable blocker. If the real blocker is WORK THAT SHOULD BE ITS OWN TASK and does not exist yet (not one of your declared Dependencies), set blocked_reason "dependency-missing" and describe that task in needs_task — the orchestrator parks this task for an operator instead of looping on it. ${NO_BACKLOG_WRITES} ${NO_PUBLISH}
 
 Finally return the structured ACFWResult matching your marker (transition, commitSha, rejectionIncrement 0, notes; plus blockedReason/needsTask if you blocked on a missing dependency).`
 }
@@ -1052,7 +1083,7 @@ ${reviewSink}, then end with the ACFW-RESULT marker:
     rejection_increment: <0 if accepted, 1 if rejected; 0 for a mechanism fault>
     fault_class: quality | mechanism
     notes: <specific feedback>
-${NO_BACKLOG_WRITES}
+${NO_BACKLOG_WRITES} ${NO_PUBLISH}
 
 "mechanism" means the failure is NOT the task's fault — a broken environment, a missing worktree, a
 lost clean-checkout token. It never charges the task's rejection count and the task is retried
@@ -1079,7 +1110,7 @@ ${reviewSink}, then end with the ACFW-RESULT marker:
     commit_sha: n/a
     rejection_increment: <0 if accepted, 1 if rejected>
     notes: <specific feedback>
-${NO_BACKLOG_WRITES}
+${NO_BACKLOG_WRITES} ${NO_PUBLISH}
 
 Return the structured ACFWResult matching your marker.`
 }
@@ -1095,7 +1126,7 @@ ${roleLines(t)}
 ${fetchSpecStep(t)}
 Read the task at ${sq(rootPath)}, do the work, and ${workSink} (and, when the task calls for a standalone document, into its own file under the repo — e.g. docs/research/<date>-<topic>.md).
 
-Do NOT create a worktree, do NOT move the file between .backlog/ folders, do NOT commit anything — the orchestrator is the single writer and it commits FOR you.
+Do NOT create a worktree, do NOT move the file between .backlog/ folders, do NOT commit anything — the orchestrator is the single writer and it commits FOR you. ${NO_PUBLISH}
 
 DELIVERABLE FILES (load-bearing): if you created or modified ANY file outside .backlog/, list every one of them, repo-relative, in deliverable_files. The writer stages exactly those paths in the same commit as this task's state move. A file you do not list is never committed, and the next checkout or stash DESTROYS it — this has permanently lost finished work. If your whole deliverable lives inside the task file, leave the list empty.
 
@@ -1151,6 +1182,7 @@ FORBIDDEN — these corrupt the fold or destroy work (the integrator detects unm
   - Running git cherry-pick --continue / --commit / --abort / --quit. Do NOT advance or finish the cherry-pick — the integrator does that. You only resolve + stage.
   - Editing or committing anything under .backlog/ or .acfwhip/ (task state and the integration ledger are the orchestrator's; never touch them).
 ALLOWED — only: edit the conflicted files in place, then  git -C ${sq(r.resolverWorktree)} add <file>  for each resolved file.
+${NO_PUBLISH}
 
 Resolve every conflict preserving BOTH intents (the task's change AND what is already on trunk), then  git -C ${sq(r.resolverWorktree)} add  every conflicted file. Do NOT commit. If the conflict is genuinely irreconcilable, leave the conflict markers UNstaged — the integrator will report a mechanism fault and the task stays accepted for a later attempt. Do NOT move task files. When done, report what you did in one line.`
 }
@@ -1465,6 +1497,7 @@ function childCtx(kind, t, basePrompt, folder, waveWidth) {
 function childArgs(ctx, budget, prior) {
   return {
     stem: ctx.stem, slug: ctx.slug, branch: ctx.branch, forkbaseRef: ctx.forkbaseRef,
+    mode, trunkBranch,
     taskPath: ctx.taskPath, ledgerDir: ctx.ledgerDir, ledgerBin: LEDGER_BIN, runLock: RUN_LOCK,
     basePrompt: ctx.basePrompt, resultSchema: ACFW_RESULT, lensSchema: REVIEW_LENS,
     shellModel: SHELL_MODEL, shellEffort: EFFORTS.shell || '', agentModels, agentBudget: budget, fanoutMax: ctx.fanoutMax,
@@ -1719,6 +1752,7 @@ pass an explicit timeout of at least 300000 ms (5 minutes) on every acfw-store c
 is killed anyway, say so in your result rather than reporting what the truncated output appeared to
 show.
 
+0. Trunk-root check, before anything below. Run exactly:  ACFW_TRUNK_ROOT=${sq(trunkRoot)} bash ${sq(STORE)} info >/dev/null 2>&1; echo $?  — if it prints 8, set trunkRefused true and stop (do not run the doctor). Otherwise set trunkRefused false, then run  cd ${sq(trunkRoot)} && pwd -P  -> trunkRootReal.
 1. Run-lock check: run  find ${sq(RUN_LOCK_DIR)} -maxdepth 1 -name ${RUN_LOCK_BASE} -mmin -${LOCK_FRESH_MIN}  — if it prints a path, set lockFresh true and stop (do not run the doctor). Otherwise set lockFresh false (a "No such file or directory" error also means false).
 2. Detached HEAD check: run  git -C ${sq(trunkRoot)} symbolic-ref --quiet HEAD  — if it FAILS, set detached true and stop (do not run the doctor).
 3. If a branch is checked out: apply repairable integrity issues, then re-scan. The --fix pass is
@@ -1746,6 +1780,11 @@ Return the BootstrapResult.`,
 if (!boot) {
   return { aborted: true, stopReason: 'bootstrap-no-emit', reason: 'bootstrap agent never emitted after retries; re-run /go (git + .backlog/ are durable, nothing is lost)', mode }
 }
+if (boot.trunkRefused) {
+  // Before the lock check and before doctor --fix, which writes. Every absolute path this run would use
+  // (the task files, the run lock, the harness directory) is derived from this root.
+  return { aborted: true, stopReason: 'trunk-root-is-task-worktree', reason: `${trunkRoot} is a task worktree, not a trunk: its .backlog/ is a fork-time copy, and running there splits the task store. Run /go again: it reads the real root from acfw-store info. If it still lands here, run: bash ${pluginRoot}/skills/lib/bin/acfw-store info`, mode }
+}
 if (boot.lockFresh) {
   // Refuse, do not warn: a double-start is unattended by definition, so a console warning protects nothing.
   return { aborted: true, stopReason: 'run-lock-held', reason: `another /go run appears active (${RUN_LOCK} touched within ${LOCK_FRESH_MIN}m). Never run two /go against one repo — they collide on slugs and on the shared root index. If the previous run crashed, the lock expires on its own, or clear it now:  rm ${RUN_LOCK}`, mode }
@@ -1754,6 +1793,12 @@ if (boot.detached) {
   return { aborted: true, stopReason: 'detached-head', reason: 'detached HEAD at trunk root; /go requires a branch checked out at the repo root', mode }
 }
 if (!boot.doctorOk) {
+  // ok=false with no finding is a doctor that refused or died before reporting: exit 2 prints no SUMMARY.
+  // There is nothing to classify, and an empty list used to read as "nothing repo-level", so the run went
+  // ahead on a board nobody had checked.
+  if (!Array.isArray(boot.fatals) || boot.fatals.length === 0) {
+    return { aborted: true, stopReason: 'doctor-unavailable', reason: `the backlog integrity gate reported not-ok with no findings, so it refused or died before it could report. The board is unverified and nothing was dispatched. Run: bash ${pluginRoot}/skills/lib/bin/acfw-store doctor`, mode, doctorUnavailable: true, doctorSummary: boot.doctorSummary, fatals: [] }
+  }
   const v = doctorVerdict(boot.fatals)
   if (!v.reported) {
     return { aborted: true, stopReason: 'doctor-unavailable', reason: `the backlog integrity gate could not RUN, so the board is unverified rather than known-bad — nothing was dispatched. ${v.why}. Fix the store backend (credentials, connectivity, \`acfw-store info\`) and re-run /go; /whip-doctor will not help until the store is reachable.`, mode, doctorUnavailable: true, doctorSummary: boot.doctorSummary, fatals: boot.fatals }
@@ -1897,7 +1942,7 @@ function collectIntegrateWarnings(t, r) {
 // what the run collected. The bootstrap aborts do not need it (nothing has integrated yet), and an
 // abort with no WARN is left exactly as it was.
 function abortWarnings() {
-  return integrationWarnings.size ? { integrationWarnings: [...integrationWarnings].slice(0, INTEGRATION_WARN_CAP) } : {}
+  return { publishing: PUBLISH_NOTE, ...(integrationWarnings.size ? { integrationWarnings: [...integrationWarnings].slice(0, INTEGRATION_WARN_CAP) } : {}) }
 }
 let lastSnapshot = null
 // The resolved scope of the LAST iteration (stems). Null on an unscoped run. Held at run level so the
@@ -2034,6 +2079,13 @@ Return the ScanResult.`
     stopReason = 'scan-degraded'
     log(`iter ${iter}: scan produced no snapshot after retries + text fallback — stopping loop, draining, then return (re-run /go to continue)`)
     break
+  }
+  // Before anything reads this snapshot as the board, and before any write this iteration would plan.
+  const drift = trunkDrift(snap, [trunkRoot, boot.trunkRootReal].filter(Boolean), trunkBranch)
+  if (drift) {
+    stopReason = 'trunk-drift'
+    await unlock('Iterate')
+    return { aborted: true, stopReason, reason: `${drift}. Stopped before writing anything. An agent lost its environment while its working directory was elsewhere, or the root was switched to another branch. Check \`git worktree list\`, run /whip-doctor from the root, then re-run /go.`, mode, iteration: iter, ...abortWarnings() }
   }
   // The doctor's findings ride the same hop as the snapshot. A dropped FATAL line silently
   // UN-quarantines its task, so the run would dispatch against the exact state the gate exists to
@@ -2956,5 +3008,6 @@ return {
   // it. `--if-cycle` prints nothing and reads no store outside a planned cycle, which keeps a
   // plan-less run's ending exactly as before. Only this return carries it: an aborted run's `reason`
   // is its next step, and no abort above gains a nextStep.
+  publishing: PUBLISH_NOTE,
   nextStep: `Run: bash ${sq(CYCLE)} status --if-cycle --after-run ${stopReason} --mode ${mode} — print its output verbatim (it prints nothing outside a planned cycle).`,
 }

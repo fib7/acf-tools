@@ -516,7 +516,7 @@ const sorted = (set) => [...set].sort()
   // operator's corrected re-run for the full lock window. Bootstrap aborts run before any heartbeat
   // and correctly do not unlock — they are identified by their literal stopReason.
   const lines = src.split('\n')
-  const BOOTSTRAP_ABORTS = /stopReason: '(bootstrap-no-emit|run-lock-held|detached-head|doctor-unavailable|integrity-fatal-bootstrap)'/
+  const BOOTSTRAP_ABORTS = /stopReason: '(bootstrap-no-emit|trunk-root-is-task-worktree|run-lock-held|detached-head|doctor-unavailable|integrity-fatal-bootstrap)'/
   const unlocked = []
   lines.forEach((l, i) => {
     if (!/return \{ aborted: true/.test(l)) return

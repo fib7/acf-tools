@@ -86,12 +86,46 @@ cleanup_wt() { git -C "$ROOT" worktree remove --force "$INTEG_WT" >/dev/null 2>&
 # candidate = commit-tree(branch^{tree}, parent=fork-base); cherry-pick of it applies exactly
 # diff(fork-base, branch-tree) = the task's edits, onto the live trunk. No-op when no branch exists
 # (a historical task already on trunk -> no candidate -> terminal skip). Idempotent per (tree, base).
+#
+# A branch can carry .backlog commits when the store was written from inside its worktree (3.7.1). The
+# card has moved on trunk too, so the cherry-pick conflicts on .backlog alone, and the resolver that
+# conflict goes to is forbidden to touch .backlog: the task could never land. strip_backlog_from_index
+# runs too late for that, after the pick. So the candidate is built with the fork base's .backlog and
+# carries no state delta to conflict on. A branch with none (every normal one) takes no new path, so its
+# candidate is byte-identical to before. A branch whose ONLY change was state delivers nothing; landing
+# it would write a marker with no code behind it, which nothing can later undo, so it is quarantined.
+candidate_tree_without_backlog() { # <tree> <fork-base>: print the tree; nonzero when it cannot be built
+  local td t rc=0
+  td=$(mktemp -d "${TMPDIR:-/tmp}/acfw-candidate.XXXXXX") || return 1
+  if GIT_INDEX_FILE="$td/index" git -C "$ROOT" read-tree "$1" >/dev/null 2>&1 \
+     && GIT_INDEX_FILE="$td/index" git -C "$ROOT" rm -r -q -f --cached --ignore-unmatch -- .backlog >/dev/null 2>&1; then
+    if git -C "$ROOT" cat-file -e "$2:.backlog" 2>/dev/null; then
+      GIT_INDEX_FILE="$td/index" git -C "$ROOT" read-tree --prefix=.backlog/ "$2:.backlog" >/dev/null 2>&1 || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+      t=$(GIT_INDEX_FILE="$td/index" git -C "$ROOT" write-tree 2>/dev/null) || rc=1
+    fi
+  else
+    rc=1
+  fi
+  rm -rf "$td"
+  [ "$rc" -eq 0 ] && [ -n "$t" ] && printf '%s\n' "$t"
+}
+
 publish_from_branch() {
   local branch="$ACFW_BRANCH_PREFIX/$SLUG" tree fb p
   git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch" || return 0
   tree=$(git -C "$ROOT" rev-parse --verify "$branch^{tree}" 2>/dev/null) || return 0
   fb=$(git -C "$ROOT" rev-parse --verify "refs/acfw/forkbase/$SLUG" 2>/dev/null) \
     || fb=$(git -C "$ROOT" merge-base "$branch" "$OBSERVED" 2>/dev/null) || return 0
+  if ! git -C "$ROOT" diff --quiet "$fb" "$tree" -- .backlog 2>/dev/null; then
+    # Not swallowed: without this the whole state delta reaches the cherry-pick (mechanism fault, retried).
+    tree=$(candidate_tree_without_backlog "$tree" "$fb") || { emit "stall backlog-strip-failed key=$KEY"; exit 12; }
+    if [ "$tree" = "$(git -C "$ROOT" rev-parse "$fb^{tree}" 2>/dev/null)" ]; then
+      emit "quarantine state-only-branch key=$KEY branch=$branch — it changes only .backlog/, so there is no code to land"
+      exit 3
+    fi
+  fi
   p=$(printf 'acfw candidate: %s\n\nACFW-Task: %s\n' "$KEY" "$KEY" \
       | git -C "$ROOT" commit-tree "$tree" -p "$fb" 2>/dev/null) || return 0
   git -C "$ROOT" update-ref "$PATCH_REF" "$p"
